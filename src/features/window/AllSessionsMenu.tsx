@@ -1,7 +1,7 @@
 import { StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import { drawsGlyph } from "../../components/StatusGlyph/glyphs";
 import { kindName } from "../../components/AgentMark/kinds";
-import { nameAndStatus, namedStatus, spokenLabel } from "../sidebar/labels";
+import { drawnStatus, nameAndStatus, namedStatus, plainWait, spokenLabel } from "../sidebar/labels";
 import { inSentence } from "../sessions/phraseCase";
 import type { RowModel } from "../sidebar/types";
 import { selectedProps } from "../../components/a11y/SelectedMark";
@@ -22,10 +22,10 @@ export function AllSessionsMenu({ rows, selectedId, title = "All terminals" }: {
       </header>
       <div className="all-sessions__list scroll-menu">
         {rows.map((r) => (
-          <button key={r.id} type="button" {...selectedProps(r.id === selectedId, "current", "all-sessions__row")} data-agent={r.agent} aria-label={`${spokenLabel(r)}, ${inSentence(r.phrase).replace(/`/g, "")}. ${nameAndStatus(kindName(r.agent, r.agentName), namedStatus(r))}.`}>
+          <button key={r.id} type="button" {...selectedProps(r.id === selectedId, "current", "all-sessions__row")} data-agent={r.agent} aria-label={`${spokenLabel(r)}, ${inSentence(r.phrase).replace(/`/g, "")}. ${nameAndStatus(kindName(r.agent, r.agentName), namedStatus(r), plainWait(r))}.`}>
             <span className="all-sessions__stripe" aria-hidden="true" />
             {/* A row with no status keeps the glyph's column empty, so the names line up. */}
-            {drawsGlyph(r.status) ? <StatusGlyph kind={r.status} muted={r.muted} marked={r.marked} /> : <span className="all-sessions__no-status" aria-hidden="true" />}
+            {drawsGlyph(r.status) ? <StatusGlyph kind={drawnStatus(r.status, r.commandEnded)} muted={r.muted} marked={r.marked} /> : <span className="all-sessions__no-status" aria-hidden="true" />}
             {/* Project first, then the name, as terminalLabel says them: the button's name leads with the same words. */}
             <span className="all-sessions__project" dir="auto">
               {r.project}

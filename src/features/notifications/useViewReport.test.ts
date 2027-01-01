@@ -25,7 +25,9 @@ const showing = (tab: string | null): Omit<OnScreenFacts, "windowFocused"> => ({
   panel: null,
   panelAtLastLine: null,
 });
-const report = (tab: string, window_focused = true): ViewReport => ({ window_focused, visible_tabs: [tab], main_tab: tab });
+const report = (tab: string, window_focused = true): ViewReport => ({ window_focused, visible_tabs: [tab], main_tab: tab, selected_tab: tab });
+/** Terminal `tab` is selected under a side pane that covers the main area: an expanded panel, or one open in a narrow window. */
+const covered = (tab: string | null): Omit<OnScreenFacts, "windowFocused"> => ({ ...showing(tab), paneMode: "cover" });
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -68,7 +70,7 @@ it("reports a change in what is on screen", async () => {
   send.mockClear();
   facts = { ...showing("a"), selectedAtLastLine: false };
   h.rerender();
-  expect(send).toHaveBeenCalledExactlyOnceWith(ep(1), { window_focused: true, visible_tabs: [], main_tab: "a" });
+  expect(send).toHaveBeenCalledExactlyOnceWith(ep(1), { window_focused: true, visible_tabs: [], main_tab: "a", selected_tab: "a" });
   h.unmount();
 });
 
@@ -108,6 +110,52 @@ it("sends the main area going to nothing (History, a covering view) and coming b
   h.rerender();
   await settle();
   expect(send.mock.calls.map((c) => c[1].main_tab)).toEqual([null, "a"]);
+  h.unmount();
+});
+
+it("sends another tab picked under a covering side pane, though the main area names none before and after", async () => {
+  let facts = covered("a");
+  const h = mountHook(() => useViewReport(ep(1), facts, send));
+  await vi.advanceTimersByTimeAsync(250);
+  send.mockClear();
+  facts = covered("b");
+  h.rerender();
+  expect(send).toHaveBeenCalledExactlyOnceWith(ep(1), { window_focused: true, visible_tabs: [], main_tab: null, selected_tab: "b" });
+  h.unmount();
+});
+
+it("sends every tab of a quick pick under a cover, in order: selecting each ends what it said of its command", async () => {
+  const g = gated();
+  let facts = covered(null);
+  const h = mountHook(() => useViewReport(ep(1), facts, g.fn));
+  for (const tab of ["b", "c", "b"]) {
+    facts = covered(tab);
+    h.rerender();
+  }
+  // All of it inside the 200 ms gap.
+  for (let i = 0; i < 4; i++) {
+    g.calls[i]?.resolve();
+    await settle();
+  }
+  expect(g.calls.map((c) => c.report.selected_tab)).toEqual([undefined, "b", "c", "b"]);
+  h.unmount();
+});
+
+it("retries a failed pick under a cover once, ahead of the next one", async () => {
+  const g = gated();
+  let facts = covered("a");
+  const h = mountHook(() => useViewReport(ep(1), facts, g.fn));
+  g.calls[0]?.resolve();
+  await settle();
+  facts = covered("b");
+  h.rerender();
+  facts = covered("c");
+  h.rerender();
+  g.calls[1]?.reject();
+  await settle();
+  g.calls[2]?.resolve();
+  await settle();
+  expect(g.calls.map((c) => c.report.selected_tab)).toEqual(["a", "b", "b", "c"]);
   h.unmount();
 });
 
@@ -263,7 +311,7 @@ it("folds a change that is not the main terminal's into the main-area report que
   h.rerender();
   g.calls[0]?.resolve();
   await settle();
-  expect(g.calls.map((c) => c.report)).toEqual([report("a"), { window_focused: true, visible_tabs: [], main_tab: "b" }]);
+  expect(g.calls.map((c) => c.report)).toEqual([report("a"), { window_focused: true, visible_tabs: [], main_tab: "b", selected_tab: "b" }]);
   h.unmount();
 });
 

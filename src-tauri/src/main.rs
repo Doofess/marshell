@@ -731,6 +731,7 @@ fn main() {
             capture::cancel_capture,
             capture::read_clipboard_image,
             capture::read_clipboard_text,
+            capture::write_clipboard_text,
             attention::set_badge,
             tray::set_tray,
             link::notification_link,
@@ -875,6 +876,28 @@ mod tests {
         assert_eq!(granted.iter().filter(|p| **p == "allow-elevated-recheck").count(), 1);
         let manifest = quoted_between(include_str!("../build.rs"), "const COMMANDS: &[&str] = &[", "];");
         assert!(manifest.iter().any(|c| c == "elevated_recheck"), "{manifest:?}");
+    }
+
+    /// #792, the owner's limit on the copy: the main webview alone may write the clipboard, as with the read. Tauri's
+    /// own authority is asked, as it asks at each call. A browser page is a second webview in the main window, `page-1`
+    /// and on, showing a remote address; neither that label nor that address lets a call in.
+    #[test]
+    fn a_browser_page_can_neither_write_nor_read_the_clipboard() {
+        use tauri::ipc::Origin;
+        let mut context = super::context();
+        let authority = context.runtime_authority_mut();
+        let page = Origin::Remote {
+            url: "https://example.com/".parse().unwrap(),
+        };
+        for command in ["write_clipboard_text", "read_clipboard_text"] {
+            let may =
+                |webview: &str, origin: &Origin| authority.resolve_access(command, "main", webview, origin).is_some();
+            assert!(may("main", &Origin::Local), "{command}: the app's own webview");
+            assert!(!may("page-1", &page), "{command}: a page");
+            // A page that went to the app's own address, and the app's webview showing a page.
+            assert!(!may("page-1", &Origin::Local), "{command}: a page on a local address");
+            assert!(!may("main", &page), "{command}: a remote address in the app's webview");
+        }
     }
 
     /// A core on a scratch home `name` in the temp folder, as the app starts one, but reading no real folder. The home is

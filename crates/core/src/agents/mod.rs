@@ -30,6 +30,51 @@ pub fn phrase_in_sentence<'a>(harness: Option<&str>, phrase: &'a str) -> &'a str
     }
 }
 
+/// The supported harness that calls itself `app` in its status reports (OSC 7501, `pty::status`), by its exact name. As
+/// each sent it on 2026-12-31: Claude Code 2.1.358 and Codex CLI 0.180.0
+/// (`docs/research/2026-12-31-claude-code-waits.md`, `2026-12-31-codex-waits.md`), and Antigravity
+/// (`2026-12-31-antigravity-reports-live-check.md`).
+pub fn of_status_app(app: &str) -> Option<&'static str> {
+    match app {
+        "claude-code" => Some("claude"),
+        "codex" => Some("codex"),
+        "antigravity" => Some("antigravity"),
+        _ => None,
+    }
+}
+
+/// What a row says of the permission wait that `harness` reports in its output under `id`, where the harness's own ids tell
+/// more than the report's kind: only Codex CLI's do. Claude Code asks to trust a folder on its root record, which has none.
+pub fn permission_words(harness: &str, id: Option<&str>) -> Option<&'static str> {
+    match harness {
+        "codex" => codex::status::startup_words(id?),
+        _ => None,
+    }
+}
+
+/// Whether hook event `body` of `harness` says that it queues a question for the person while its turn goes on. Only Codex
+/// CLI does: Claude Code's question holds the turn, and Antigravity's hooks tell of none.
+pub fn queues_question(harness: &str, body: &serde_json::Value) -> bool {
+    harness == "codex" && codex::status::queues_question(body)
+}
+
+/// Whether only the reports of `harness` say how its turn ended (`registry::reported_end`). Antigravity's do: a turn cut
+/// short has no hook, and its `Stop` comes while a subagent still works, or right before it asks for a review.
+pub fn reports_its_ends(harness: Option<&str>) -> bool {
+    harness == Some("antigravity")
+}
+
+/// What hook event `body` of `harness` says of a plan that its turn may leave in the harness's own side panel, and of which
+/// turn it is (`registry::plan`). Only Claude Code has such a panel with nothing that tells of its wait: Codex CLI has none,
+/// and Antigravity reports its plan's review.
+pub fn plan_panel(
+    harness: &str,
+    body: &serde_json::Value,
+) -> Option<(claude::panel::Wrote, Option<claude::panel::Turn>)> {
+    let wrote = (harness == "claude").then(|| claude::panel::wrote(body)).flatten()?;
+    Some((wrote, claude::panel::Turn::of(body)))
+}
+
 /// Runs `<exe> --version` and returns stdout. The process is killed after `timeout`.
 pub fn run_version_text(exe: &Path, timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(exe);

@@ -149,7 +149,7 @@ export function LiveSettings({ endpoint, sync, section, onSection, agentsStart, 
       case "appearance":
         return <AppearanceSection announce={announce} />;
       case "terminal":
-        return <TerminalSection announce={announce} />;
+        return <TerminalSection announce={announce} os={osOfPlatform(endpoint?.platform ?? "windows")} />;
       case "browser": {
         const platform = endpoint?.platform ?? "windows";
         return <BrowserSection announce={announce} pages={browserTabs(osOfPlatform(platform))} platform={platform} found={[...found]} hooks={hooks} />;

@@ -8,6 +8,8 @@ export type ViewReport = {
   visible_tabs: string[];
   /** The terminal the main area draws, whatever its scroll; null while something hides the main area. */
   main_tab: string | null;
+  /** The selected tab, also while something hides the main area; left out with none selected. */
+  selected_tab?: string;
 };
 
 export const ui = {

@@ -221,6 +221,8 @@ impl Entry {
         }
         self.ssh.process = Some((pid, argv.to_vec()));
         let mut changed = started.is_some_and(|started| self.place_before(started));
+        // What reported its status until now may have run on the other machine.
+        changed |= self.drop_reports();
         // A tab that attests its directory holds nothing; its hint from after the start is the remote shell's.
         let hint = self
             .ssh
@@ -457,6 +459,7 @@ mod tests {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         }
     }
 

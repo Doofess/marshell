@@ -778,6 +778,27 @@ mod tests {
         );
     }
 
+    /// #797: the entries, written out: an installed setup is complete only while they stay the same.
+    #[test]
+    fn the_installed_entries_are_these() {
+        let (_, after) = install(&Files::default(), &BOTH, &fake_home());
+        let of = |role: &str, event: &str, timeout: u64| {
+            let command = hook_command(&fake_home(), role, event).unwrap();
+            assert!(command.ends_with(&format!(" {role} --agent antigravity --event {event} --tag stade1")));
+            json!({"type": "command", "command": command, "timeout": timeout})
+        };
+        let want = json!({"stackade": {
+            "enabled": true,
+            "PreToolUse": [{"matcher": ".*", "hooks": [of("permission", "PreToolUse", 600)]}],
+            "SessionStart": [of("event", "SessionStart", 5)],
+            "PostToolUse": [{"matcher": ".*", "hooks": [of("event", "PostToolUse", 5)]}],
+            "PreInvocation": [of("event", "PreInvocation", 5)],
+            "PostInvocation": [of("event", "PostInvocation", 5)],
+            "Stop": [of("event", "Stop", 5)],
+        }});
+        assert_eq!(after.hooks_value(), want);
+    }
+
     #[test]
     fn install_into_missing_files_adds_the_hook_and_the_line() {
         let home = fake_home();

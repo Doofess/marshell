@@ -68,7 +68,7 @@ export type SessionShortcut =
   | { kind: "history" }
   /** Open the Menu, or close it when it is open (Ctrl+Shift+M; Cmd+E on macOS). */
   | { kind: "menu" }
-  /** Focus the needs-you lane's target card, the oldest waiting request (Ctrl+Shift+N; Cmd+N on macOS). */
+  /** Go to what has waited longest: a held request's card, else its terminal (Ctrl+Shift+N; Cmd+N on macOS). */
   | { kind: "nextWaiting" }
   /** Go to the oldest unread terminal of the list and scroll it to its last line (Ctrl+Shift+Alt+N; ⌘⌥N on macOS). */
   | { kind: "nextUnread" }

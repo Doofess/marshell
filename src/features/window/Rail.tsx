@@ -5,6 +5,8 @@ import { commandById, shortcutLabel, type Os } from "../../lib/keymap";
 import { MenuIcon } from "./MenuIcon";
 import { selectsByCtrlSpace } from "../sidebar/rowPick";
 import { rowLabel } from "../sidebar/labels";
+import { calls, needsYou as waiting, pulses } from "../sidebar/pulse";
+import { pulseRef } from "../sidebar/pulseClock";
 import type { RowModel } from "../sidebar/types";
 import { selectedProps } from "../../components/a11y/SelectedMark";
 import "./Rail.css";
@@ -12,8 +14,8 @@ import "./Rail.css";
 /**
  * The 52 px rail: the brand stripe, the vendor mark and a small status glyph per session, with a needs-you badge stack on top.
  * The marks are pictures the button's name already says, so they are hidden from it. A working session shows its vendor
- * mark moving instead of a glyph, as in the full rows. The list scrolls (wheel, touch,
- * keys) with no scrollbar drawn. The Menu button is pinned under the list, outside the Sessions nav. The palette and sidebar buttons live in the top bar, so they stay put when the rail is shown.
+ * mark moving instead of a glyph, as in the full rows, and a waiting one's item pulses instead, as an unread Done's does beside its
+ * check (#801). The list scrolls (wheel, touch, keys) with no scrollbar drawn. The Menu button is pinned under the list, outside the Sessions nav. The palette and sidebar buttons live in the top bar, so they stay put when the rail is shown.
  */
 export function Rail({
   rows,
@@ -51,6 +53,7 @@ export function Rail({
           {rows.map((r) => (
             <button
               key={r.id}
+              ref={pulses(r, r.id === selectedId) ? pulseRef : undefined}
               type="button"
               {...selectedProps(
                 r.id === selectedId &&
@@ -61,6 +64,8 @@ export function Rail({
               data-visible={visibleIds?.includes(r.id) || undefined}
               data-muted={r.muted || undefined}
               data-agent={r.agent}
+              data-calls={calls(r) || undefined}
+              data-pulse={pulses(r, r.id === selectedId) || undefined}
               data-nav-row={r.id}
               aria-label={rowLabel(r)}
               onClick={onSelect && (() => onSelect(r.id))}
@@ -82,7 +87,7 @@ export function Rail({
                   size={20}
                   working={r.status === "working"}
                 />
-                {r.status !== "working" && drawsGlyph(r.status) && (
+                {r.status !== "working" && !waiting(r.status) && drawsGlyph(r.status) && (
                   <StatusGlyph kind={r.status} size={12} muted={r.muted} marked={r.marked} />
                 )}
                 {r.unread && <span className="rail__dot" aria-hidden="true" />}

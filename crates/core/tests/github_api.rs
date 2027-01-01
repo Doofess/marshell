@@ -2535,6 +2535,55 @@ async fn ask_waits_while_the_agent_asks() {
     assert_eq!((status, &answer["form"]), (StatusCode::OK, &json!("copy")), "{answer}");
 }
 
+/// #796: a question about a pull request is typed no earlier either. The harness reports that the wait a hook told of is over,
+/// and what ends it is still the call's result alone (`program_status.rs` has the other routes).
+#[tokio::test]
+async fn ask_types_nothing_when_a_report_alone_ends_a_wait_a_hook_knew_of() {
+    use stackade_core::pty::{BlockedKind, ReportedState, StatusReport};
+    let rig = Rig::new();
+    let (state, app, tab, log) = ask_ready(&rig, Some("claude")).await;
+    let reports = |of: ReportedState| {
+        let report = StatusReport {
+            state: of,
+            kind: (of == ReportedState::Blocked).then_some(BlockedKind::Permission),
+            id: None,
+            app: Some("claude-code".into()),
+        };
+        let generation = state.registry().generation(&tab).unwrap();
+        state.registry().status_reported(&tab, generation, report);
+    };
+    let post = async |role: &str, name: &str| {
+        let res = app.clone().oneshot(hook_request(role, &tab, name)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT, "{name}");
+    };
+    post("event", "SessionStart").await;
+    reports(ReportedState::Working);
+    reports(ReportedState::Blocked);
+    post("permission", "PermissionRequest").await;
+    for over in [ReportedState::Working, ReportedState::Idle, ReportedState::Done] {
+        reports(over);
+        let (status, answer) = ask(&app, &tab, fix_check(false)).await;
+        assert_eq!(
+            (status, &answer["reason"]),
+            (StatusCode::CONFLICT, &json!("waiting")),
+            "{over:?}"
+        );
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(common::typed(&log, 0).await, b"");
+    let mut ran = hook_request("event", &tab, "PostToolUse");
+    let file = format!(
+        "{}/tests/fixtures/claude/2.1.302/PermissionRequest.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut body: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    body["hook_event_name"] = "PostToolUse".into();
+    *ran.body_mut() = Body::from(body.to_string());
+    assert_eq!(app.clone().oneshot(ran).await.unwrap().status(), StatusCode::NO_CONTENT);
+    let (status, answer) = ask(&app, &tab, fix_check(false)).await;
+    assert_eq!((status, &answer["form"]), (StatusCode::OK, &json!("typed")), "{answer}");
+}
+
 #[tokio::test]
 async fn ask_in_a_session_with_no_agent_is_refused_unless_copy() {
     let rig = Rig::new();

@@ -131,7 +131,37 @@ describe("batching and escalation", () => {
     expect(batchBanner([], "windows")).toBeNull();
   });
   it("escalates once with the wait in minutes", () => {
-    expect(escalationBanner({ ...perm, waitedMs: 60_000 }, "windows").body).toBe("api-server has waited 1 min to run a command");
+    expect(escalationBanner({ ...perm, phrase: "Wants to Run Bash", waitedMs: 60_000 }, "windows").body).toBe("api-server has waited 1 min to run a command");
+  });
+  // #801: the reminder says what the core's does (crates/core/src/notify/copy.rs, `waits_for`), whichever the wait is.
+  it.each([
+    ["Wants to Run Bash", "to run a command"],
+    ["Wants to Run PowerShell", "to run a command"],
+    ["Wants to Run Command", "to run a command"],
+    ["Wants to Run Subagent", "to run a subagent"],
+    ["Wants to Edit File", "to edit a file"],
+    ["Wants to Read File", "to read a file"],
+    ["Wants to Search Files", "to search files"],
+    ["Wants to Search the Web", "to search the web"],
+    ["Wants to Fetch Web Page", "to fetch a web page"],
+    ["Wants to Use a Tool", "to use a tool"],
+    ["Wants to Use context7", "to use context7"],
+    ["Needs Permission", "for permission"],
+    ["Has a Plan to Approve", "for you to approve its plan"],
+    ["Has a Plan to Start", "for you to start its plan"],
+    ["Asks to Trust This Folder", "for you to trust this folder"],
+    ["Hooks Need Review", "for you to review its hooks"],
+    ["Needs Sign-In", "for you to sign in"],
+    ["Waiting for You in the Terminal", "for an answer"],
+    ["Has a Question", "for an answer"],
+    ["", "for an answer"],
+  ])("a wait on \"%s\" is reminded of %s", (phrase, waits) => {
+    expect(escalationBanner({ ...perm, phrase, waitedMs: 60_000 }, "windows").body).toBe(`api-server has waited 1 min ${waits}`);
+  });
+  it("cuts a very long server name at 160 characters, and at a line break", () => {
+    const body = (phrase: string) => escalationBanner({ ...perm, phrase, waitedMs: 60_000 }, "windows").body;
+    expect(body(`Wants to Use ${"x".repeat(300)}`)).toBe(`api-server has waited 1 min to use ${"x".repeat(159)}…`);
+    expect(body("Wants to Use one\ntwo")).toBe("api-server has waited 1 min to use one…");
   });
   it("an escalation never offers Allow or Deny: its body no longer shows the command", () => {
     for (const os of ["windows", "mac", "linux"] as const) {

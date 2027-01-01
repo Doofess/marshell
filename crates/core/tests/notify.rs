@@ -72,6 +72,7 @@ async fn put_view(app: &axum::Router, focused: bool) {
         window_focused: focused,
         visible_tabs: vec!["t1".into()],
         main_tab: None,
+        selected_tab: None,
     };
     let req = base("PUT", "/v1/ui/view")
         .body(Body::from(serde_json::to_vec(&view).unwrap()))
@@ -214,7 +215,13 @@ async fn a_harness_in_the_background_of_a_shell_at_its_prompt_raises_no_notice()
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
+    // The selected tab, where a command that ends says nothing itself (#800).
+    st.registry().apply_view(&UiView {
+        main_tab: Some("bg".into()),
+        ..away.clone()
+    });
     st.registry().mark("bg", stackade_core::pty::Mark::Executed, &away);
     st.registry()
         .mark("bg", stackade_core::pty::Mark::Finished(Some(0)), &away);
@@ -247,6 +254,134 @@ async fn a_harness_in_the_background_of_a_shell_at_its_prompt_raises_no_notice()
     assert!(seen.is_empty(), "got {seen:?}");
     assert_eq!(row.live, None);
     assert_eq!(row.attention, None);
+}
+
+/// #800: which tab is selected, as the window reports it, decides what a command's end says, also while something covers
+/// the main area and `main_tab` is null. A report without `selected_tab` leaves that to `main_tab`.
+#[tokio::test]
+async fn a_tab_selected_under_a_cover_is_the_selected_one_for_a_commands_end() {
+    use serde_json::json;
+    use stackade_core::pty::Mark;
+
+    async fn report(app: &axum::Router, main: Option<&str>, selected: Option<&str>) {
+        let mut view = json!({ "window_focused": true, "visible_tabs": [], "main_tab": main });
+        if let Some(selected) = selected {
+            view["selected_tab"] = json!(selected);
+        }
+        let req = base("PUT", "/v1/ui/view").body(Body::from(view.to_string())).unwrap();
+        assert_eq!(send(app, req).await, StatusCode::NO_CONTENT);
+    }
+    // The shell tabs "a" and "b", with "a" selected and then covered.
+    async fn covered() -> (axum::Router, AppState) {
+        let (app, st, _, notifier) = core();
+        notifier.abort();
+        for tab in ["a", "b"] {
+            st.registry().reserve(
+                tab,
+                stackade_core::registry::Relaunch {
+                    elevated: false,
+                    profile_id: "none".into(),
+                    agent: None,
+                    cwd: String::new(),
+                    mode: None,
+                    name: tab.into(),
+                    preset: None,
+                },
+            );
+        }
+        report(&app, Some("a"), Some("a")).await;
+        report(&app, None, Some("a")).await;
+        (app, st)
+    }
+    let ends = |st: &AppState, tab: &str| {
+        for mark in [Mark::Executed, Mark::Finished(Some(0)), Mark::PromptStart] {
+            st.registry().mark(tab, mark, &st.view().borrow());
+        }
+    };
+    let says = |st: &AppState, tab: &str| st.registry().row(tab).unwrap().attention.is_some_and(|a| a.ended);
+
+    let (app, st) = covered().await;
+    ends(&st, "a");
+    assert!(!says(&st, "a"), "the selected one, covered");
+    ends(&st, "b");
+    assert!(says(&st, "b"));
+    report(&app, None, Some("b")).await;
+    assert!(!says(&st, "b"), "selected under the cover");
+    ends(&st, "b");
+    assert!(!says(&st, "b"), "the selected one now");
+    ends(&st, "a");
+    assert!(says(&st, "a"), "no longer the selected one");
+    // The report's own word wins over `main_tab`.
+    report(&app, Some("a"), Some("b")).await;
+    assert!(says(&st, "a"));
+    // Hidden to the tray, the window still has a selected tab.
+    st.set_window_hidden(true);
+    report(&app, None, Some("a")).await;
+    assert!(!says(&st, "a"));
+
+    // An app that says nothing of it: the last tab the main area drew.
+    let (app, st) = covered().await;
+    ends(&st, "b");
+    report(&app, None, None).await;
+    assert!(says(&st, "b"));
+    ends(&st, "a");
+    assert!(!says(&st, "a"), "covered");
+    report(&app, Some("b"), None).await;
+    assert!(!says(&st, "b"), "drawn");
+    ends(&st, "a");
+    assert!(says(&st, "a"));
+}
+
+/// #800: that a command ended in a shell tab the person left is on its row alone. A bell that the command rang as its last
+/// act is told as it was, though the end took its place on the row before the notifier could look.
+#[tokio::test]
+async fn a_command_that_ends_in_a_shell_tab_tells_nothing_but_the_bell_it_rang() {
+    use stackade_core::pty::Mark;
+    let (app, st, got, notifier) = core();
+    let shell = |name: &str| stackade_core::registry::Relaunch {
+        elevated: false,
+        profile_id: "none".into(),
+        agent: None,
+        cwd: String::new(),
+        mode: None,
+        name: name.into(),
+        preset: None,
+    };
+    st.registry().reserve("sh", shell("sh"));
+    put_view(&app, false).await;
+    // Let the notifier take its first look, which only records.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let away = UiView {
+        window_focused: false,
+        visible_tabs: vec!["t1".into()],
+        main_tab: Some("t1".into()),
+        selected_tab: None,
+    };
+    let says = || st.registry().row("sh").unwrap().attention.and_then(|a| a.message);
+    let ends = Some("Command Finished".to_string());
+
+    st.registry().mark("sh", Mark::Executed, &away);
+    st.registry().mark("sh", Mark::Finished(Some(1)), &away);
+    st.registry().mark("sh", Mark::PromptStart, &away);
+    assert_eq!(says(), ends);
+    let seen = wait_for(&got, 1, Duration::from_millis(800)).await;
+    assert!(seen.is_empty(), "got {seen:?}");
+
+    for mark in [Mark::Executed, Mark::Bell, Mark::Finished(Some(0)), Mark::PromptStart] {
+        st.registry().mark("sh", mark, &away);
+    }
+    assert_eq!(says(), ends);
+    let seen = wait_for(&got, 1, Duration::from_secs(4)).await;
+    assert_eq!(seen.len(), 1, "got {seen:?}");
+    let banner = seen[0].banner.as_ref().expect("a banner");
+    assert_eq!(
+        (banner.title.as_str(), banner.body.as_str()),
+        ("sh needs you", "Wants your attention")
+    );
+    assert!(seen[0].flash);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(got.lock().unwrap().len(), 1);
+    notifier.abort();
 }
 
 /// #478, the owner's ruling 6 of 2026-12-10: a second session of the harness in front of the row (Claude Code running
@@ -397,6 +532,7 @@ impl Looks {
         let now = self.base + Duration::from_secs(secs);
         let mut told = self.engine.observe(
             snapshot,
+            &Default::default(),
             &self.st.holds().views(),
             &HashSet::new(),
             &HashMap::new(),
@@ -629,6 +765,7 @@ async fn an_arrow_takes_a_terminal_programs_attention() {
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     let t = Looks::new("antigravity", "1.6.4");
     let note = stackade_core::pty::Mark::Notify(Some("Build done".into()));
@@ -747,6 +884,7 @@ async fn a_claude_code_or_codex_cli_prompt_is_one_notification_beside_its_termin
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     let claude = |name: &str| recorded(&format!("claude/2.1.302/{name}.json"));
     // The recordings come from two Codex sessions: here they are one turn of one.
@@ -915,6 +1053,7 @@ async fn ending_the_core_kills_its_harnesses_without_a_stopped_notice() {
         window_focused: false,
         visible_tabs: vec![],
         main_tab: None,
+        selected_tab: None,
     });
     // Let the notifier take its first look, which only records.
     tokio::time::sleep(Duration::from_millis(400)).await;

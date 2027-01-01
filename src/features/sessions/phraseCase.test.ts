@@ -12,6 +12,25 @@ describe("inSentence: a row phrase inside a sentence takes sentence case, a name
     expect(inSentence("Same Command 9× in 4 Min")).toBe("Same command 9× in 4 min");
     expect(inSentence("Rate Limit Reached")).toBe("Rate limit reached");
   });
+  // #801: a waiting row's text is what is asked, so these are now read inside sentences.
+  it("lowercases what a wait asks for", () => {
+    for (const [phrase, said] of [
+      ["Has a Plan to Approve", "Has a plan to approve"],
+      ["Has a Plan to Start", "Has a plan to start"],
+      ["Asks to Trust This Folder", "Asks to trust this folder"],
+      ["Hooks Need Review", "Hooks need review"],
+      ["Needs Permission", "Needs permission"],
+      ["Needs Sign-In", "Needs sign-in"],
+      ["Waiting for You in the Terminal", "Waiting for you in the terminal"],
+      ["Command Finished", "Command finished"],
+    ])
+      expect(inSentence(phrase!)).toBe(said);
+    expect(inSentence("Waiting for You in the Terminal · Status Limited")).toBe("Waiting for you in the terminal · status limited");
+    // Their words are lowercased only there: a server's or a program's name keeps its capitals.
+    expect(inSentence("Wants to Use Terminal Review")).toBe("Wants to use Terminal Review");
+    // A program's own message in other capitals is its own words.
+    expect(inSentence("NEEDS PERMISSION")).toBe("NEEDS PERMISSION");
+  });
   it("keeps a name's capitals", () => {
     expect(inSentence("Running Bash")).toBe("Running Bash");
     expect(inSentence("Wants to Run PowerShell")).toBe("Wants to run PowerShell");

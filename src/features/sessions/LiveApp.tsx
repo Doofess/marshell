@@ -49,6 +49,7 @@ import { cancelsCloseBar, commandShortcut, sessionShortcut, waitsForPalette, typ
 import { popupHoldsKeys } from "../../lib/focusGuard";
 import { nextUnread, nextWaiting } from "../lane/laneLayout";
 import { focusPendingCard } from "../approval/focusPendingCard";
+import { goToNextWaiting, revealRow } from "./waiting";
 import { commandById, MOVED_COMMANDS, osOfPlatform, shortcutLabel } from "../../lib/keymap";
 import { paletteSessions } from "../palette/sessions";
 import { LiveHistory } from "../history/LiveHistory";
@@ -127,6 +128,7 @@ import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
 import { needsYouCount } from "../attention/attention";
 import { useAttention } from "../attention/useAttention";
+import { useHeededDones } from "../attention/heededDones";
 import { useMarkedRows } from "../attention/markedRows";
 import { useRowFlash } from "../attention/rowFlash";
 import { notify } from "../../lib/api/notify";
@@ -309,10 +311,13 @@ export function LiveApp() {
   const [menu, setMenu] = useState<MenuState>(null);
   const mainViewRef = useRef(mainView);
   mainViewRef.current = mainView;
+  // Set further down, by what holds the Dones the person has clicked.
+  const heedRef = useRef<(id: string) => void>(() => {});
   const pick = useCallback(
     (id: string) => {
       setMainView("sessions");
       setLinkHeld(false);
+      heedRef.current(id);
       selectRef.current(id);
       dispatch({ type: "select", tabId: id });
     },
@@ -575,8 +580,6 @@ export function LiveApp() {
   );
   const requestsRef = useRef(requests);
   requestsRef.current = requests;
-  const jumpToRequestRef = useRef(jumpToRequest);
-  jumpToRequestRef.current = jumpToRequest;
   const restoreFocus = useCallback(() => void setTimeout(() => actions.focusTerminal(), 0), [actions]);
   const liveCard = (r: ApprovalRequest, inDrawer = false) => (
     <LiveCard key={r.id + (inDrawer ? "-drawer" : "")} request={r} inDrawer={inDrawer} onAnswer={answerRequest} onJump={jumpToRequest} onExpand={(x) => setDrawerId(x.id)} onRestoreFocus={restoreFocus} />
@@ -664,7 +667,6 @@ export function LiveApp() {
   }, [plan?.until]);
   const footer = useMemo(() => (plan ? { planPct: plan.pct, fiveHourPct: plan.pct } : null), [plan]);
   const taskRows = useMemo(() => markTasks(nameAgents(rows, infos, catalog?.agents), infos, tasks), [rows, infos, tasks, catalog]);
-  const sidebarRows = useRowFlash(taskRows);
   // While the list is unknown the palette keeps Review for the session in focus, so choosing it can load the list again.
   const focusedIsTask = reviewTarget(infos, focusedId, tasks).kind !== "none";
   // The selected session's repo scripts, read again whenever the selection changes or its tab moves (never on a timer).
@@ -889,6 +891,11 @@ export function LiveApp() {
   const layers: Layer[] = [...(overlay === null ? [] : [overlay]), ...(launcherOpen ? ["launcher" as const] : []), ...(review === null ? [] : ["review" as const]), ...(onboarding ? ["onboarding" as const] : [])];
   const viewFacts: Omit<OnScreenFacts, "windowFocused"> = { mainView, layers, paneMode, selected: focusedId || null, selectedAtLastLine, panel: panelTab?.tabId ?? null, panelAtLastLine };
   terminalsHiddenRef.current = mainAreaHidden(viewFacts);
+  // The Done of a tab the person clicked stops calling, before the flash reads whether a row calls.
+  // The window is drawn only once all of `endpoint`, `settled` and `loaded` are in: before that nothing was there to click.
+  const heeding = useHeededDones(taskRows, endpoint && settled && loaded ? { ...viewFacts, pane: { owner: owner.key, open: view.pane.open, expanded: stack.expanded } } : null);
+  heedRef.current = heeding.heed;
+  const sidebarRows = useRowFlash(heeding.rows);
   const shownTerminal = selectedOnScreen({ ...viewFacts, windowFocused: true });
   const shownTerminalRef = useRef(shownTerminal);
   shownTerminalRef.current = shownTerminal;
@@ -1895,6 +1902,8 @@ export function LiveApp() {
   const applyNav = (effect: NavEffect) => {
     switch (effect.type) {
       case "select-pane": {
+        // Released on the row of the tab on screen: the person's step to it (#801), though nothing is there to pick.
+        if (effect.from === "row" && focusedId !== undefined) heedRef.current(focusedId);
         // The key was pressed inside the side pane: leaving it may hide it. An expanded panel covers the terminal, so a release on
         // the terminal puts it back wherever the keyboard was, and one on the session's own row keeps it and goes into it. A session
         // picked in the sidebar otherwise goes straight to its terminal.
@@ -2199,17 +2208,20 @@ export function LiveApp() {
           sendNav([{ type: "select-none" }]);
           return true;
         // Focus only, never an answer: the lane's target card, or the same card in the drawer when the lane is not on screen (focus
-        // mode, the rail). A session that asks in its own terminal is gone to instead.
+        // mode, the rail). A session that asks in its own terminal is gone to instead, and its row is brought into view.
         case "nextWaiting": {
-          const next = nextWaiting(requestsRef.current);
-          if (next === null) announce("Nothing needs you");
-          else if (next.kind === "terminal") jumpToRequestRef.current(next.request);
-          else {
-            if (!focusPendingCard(document, "lane")) {
-              setDrawerId(next.request.id);
+          goToNextWaiting(requestsRef.current, {
+            announce,
+            select: pick,
+            settle: (then) => void setTimeout(then, 0),
+            focus: () => actions.focusTerminal(),
+            reveal: (tab) => revealRow(document, tab),
+            card: (request) => {
+              if (focusPendingCard(document, "lane")) return;
+              setDrawerId(request.id);
               setTimeout(() => focusPendingCard(document, "drawer"), 0);
-            }
-          }
+            },
+          });
           return true;
         }
         // The oldest unread terminal of the list, never the one the core counts seen (drawn at its last line, nothing over it): selected, given the keyboard, then scrolled to its last line.

@@ -2,8 +2,8 @@ import { useEffect, useRef } from "react";
 import type { Endpoint } from "../../generated/Endpoint";
 import { ui, type ViewReport } from "../../lib/api/ui";
 import { windowFocused } from "../browser/pageFocus";
-import { subscribePages } from "../browser/pageStore";
 import { onScreenReport, type OnScreenFacts } from "./onScreen";
+import { watchFocus } from "./watchFocus";
 
 const MIN_GAP_MS = 200;
 
@@ -14,30 +14,31 @@ interface Entry {
   report: ViewReport;
   /** Sent even when equal to the last value sent: a focus gain (see `update`). */
   force: boolean;
-  /** It moved the main area, so a failed send is retried once. */
+  /** A move: it names another main-area terminal or another selected tab. A failed send of it is retried once. */
   moved: boolean;
   retried: boolean;
 }
 
 /**
  * Sends the view report to one core: at most once per 200 ms (the first at once, a burst's last after the gap) and never the
- * value it last sent, except on a focus gain. A failed send is forgotten, so the next change sends again. A change of the
- * main-area terminal skips the gap: the core releases Mark unread's hold when it hears the main area name something else and
- * then the terminal again, so a quick A, B, A has to send the B, which a throttle that keeps only the latest value would drop.
- * Those changes queue in order, and one that fails is retried once, ahead of what is queued behind it, so the core still hears
- * the main area leave.
+ * value it last sent, except on a focus gain. A failed send is forgotten, so the next change sends again. A move, a change of the
+ * main-area terminal or of the selected tab, skips the gap: the core releases Mark unread's hold when it hears the main area name
+ * something else and then the terminal again, and ends a tab's "Command Finished" when it hears that tab selected (#800), also under a
+ * cover, where the main area names none. So a quick A, B, A has to send the B, which a throttle that keeps only the latest value would
+ * drop. The moves queue in order, and one that fails is retried once, ahead of what is queued behind it, so the core still hears it.
  *
  * One send is in flight at a time, the next starts when it settles: two requests on the wire can reach the core out of order,
  * and the core keeps whichever it handled last, so it could hold an older main area than the window draws. Behind a send in
- * flight, a change that is not the main terminal's folds into the newest queued report, or into the one waiting on the gap.
+ * flight, a change that is no move folds into the newest queued report, or into the one waiting on the gap.
  */
 class ViewReporter {
   private lastKey: string | null = null;
   private lastAt = -Infinity;
-  private lastMain: string | null | undefined;
-  /** Main-area changes, oldest first, none of them to be dropped or reordered. */
+  /** The last report handed in, sent or not; null before the first. */
+  private last: ViewReport | null = null;
+  /** The moves, oldest first, none of them to be dropped or reordered. */
   private queue: Entry[] = [];
-  /** The latest of the changes that are not the main terminal's, which wait on the gap. */
+  /** The latest of the changes that are no move, which wait on the gap. */
   private pending: Entry | null = null;
   private inFlight = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -54,14 +55,14 @@ class ViewReporter {
    * time, and it folds into a queued report like any other.
    */
   update(report: ViewReport, force = false): void {
-    const mainMoved = this.lastMain !== undefined && report.main_tab !== this.lastMain;
-    this.lastMain = report.main_tab;
-    if (mainMoved) {
-      // The report names the whole state, so it covers a waiting change that is not the main terminal's.
+    const moved = this.last !== null && (report.main_tab !== this.last.main_tab || report.selected_tab !== this.last.selected_tab);
+    this.last = report;
+    if (moved) {
+      // The report names the whole state, so it covers a waiting change that is no move.
       this.pending = null;
       this.queue.push({ report, force, moved: true, retried: false });
     } else if (this.queue.length > 0) {
-      // Same main terminal as the queue's last report, which this one then updates.
+      // Same main terminal and selected tab as the queue's last report, which this one then updates.
       const last = this.queue[this.queue.length - 1]!;
       this.queue[this.queue.length - 1] = { ...last, report, force: last.force || force };
     } else {
@@ -120,16 +121,16 @@ class ViewReporter {
 }
 
 /**
- * Tells the core whether the window has focus, which terminals are on screen and which one the main area draws, from what the
- * window draws (`onScreenReport`). A restarted core hands over a new endpoint and knows nothing yet, so it gets the report again.
+ * Tells the core whether the window has focus, which terminals are on screen, which one the main area draws and which is selected, from
+ * what the window draws (`onScreenReport`). A restarted core hands over a new endpoint and knows nothing yet, so it gets the report again.
  */
 export function useViewReport(endpoint: Endpoint | null | undefined, facts: Omit<OnScreenFacts, "windowFocused">, send: Send = ui.putView): void {
   const latest = useRef(facts);
   latest.current = facts;
   const reporter = useRef<ViewReporter | null>(null);
   const now = () => onScreenReport({ ...latest.current, windowFocused: windowFocused() });
-  const { visible_tabs, main_tab } = onScreenReport({ ...facts, windowFocused: true });
-  const key = `${main_tab ?? ""}\n${visible_tabs.join("\n")}`;
+  // The whole report but the focus, which has its own events.
+  const key = JSON.stringify(onScreenReport({ ...facts, windowFocused: true }));
 
   useEffect(() => {
     if (!endpoint) return;
@@ -140,13 +141,9 @@ export function useViewReport(endpoint: Endpoint | null | undefined, facts: Omit
     // The core applies a view only on hearing one, so a focus gain sends even a report equal to the last (a window shown again from the tray).
     const gained = () => r.update(now(), true);
     report();
-    window.addEventListener("focus", gained);
-    window.addEventListener("blur", report);
-    const stopPages = subscribePages(report);
+    const stop = watchFocus(gained, report);
     return () => {
-      window.removeEventListener("focus", gained);
-      window.removeEventListener("blur", report);
-      stopPages();
+      stop();
       r.stop();
       reporter.current = null;
     };

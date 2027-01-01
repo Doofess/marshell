@@ -53,10 +53,11 @@ describe("rowLabel", () => {
     expect(rowTitle(base).split("\n")[0]).toBe(base.name);
   });
   it("starts with the name, then the text on screen in order, so the name contains the visible label", () => {
-    expect(rowLabel(base)).toBe("api-server, my-app · feat/auth-flow 1m Wants to run npm test. Claude, Needs you: permission. Context 42% used.");
+    // A waiting row draws no wait time (#801), so it follows the status, after the drawn text.
+    expect(rowLabel(base)).toBe("api-server, my-app · feat/auth-flow Wants to run npm test. Claude, Needs you: permission, 1m. Context 42% used.");
   });
   it("puts the model and its separator where they are drawn, before the phrase", () => {
-    expect(rowLabel({ ...base, model: "Opus 5.5" })).toContain("1m Opus 5.5 · Wants to run npm test.");
+    expect(rowLabel({ ...base, model: "Opus 5.5" })).toContain("feat/auth-flow Opus 5.5 · Wants to run npm test.");
   });
   it("leaves the separator out when there is no phrase after the model", () => {
     const l = rowLabel({ ...base, status: "idle", phrase: "", waitingMs: undefined, model: "Opus 5.5" });
@@ -138,8 +139,8 @@ describe("rowLabel and the age", () => {
   it("says <1m while the age is under a minute, so a focused row is not re-announced every second", () => {
     const l = rowLabel({ ...base, waitingMs: 12_000 });
     expect(l).not.toContain("12s");
-    expect(l).toContain("my-app · feat/auth-flow <1m Wants to run npm test.");
-    expect(rowLabel({ ...base, waitingMs: 65_000 })).toContain("feat/auth-flow 1m Wants");
+    expect(l).toContain("Needs you: permission, <1m.");
+    expect(rowLabel({ ...base, waitingMs: 65_000 })).toContain("Needs you: permission, 1m.");
     expect(rowLabel({ ...base, status: "done-seen", waitingMs: undefined, ageMs: 59_999, phrase: "Done" })).toContain("<1m Done.");
   });
   it("says the recap's age as <1m ago while it is under a minute", () => {
@@ -153,7 +154,7 @@ describe("rowLabel and the age", () => {
     expect(nameContainsLabel(renderToStaticMarkup(createElement(SessionRow, { row: r, density: "expanded" })))).toBe(true);
   });
   it("adds the core's limited-status note as a trailing part", () => {
-    expect(rowLabel({ ...base, statusNote: "Live status is off for Claude Code" })).toContain("Needs you: permission. Status limited: Live status is off for Claude Code.");
+    expect(rowLabel({ ...base, statusNote: "Live status is off for Claude Code" })).toContain("Needs you: permission, 1m. Status limited: Live status is off for Claude Code.");
   });
 });
 

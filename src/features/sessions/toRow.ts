@@ -76,14 +76,31 @@ const GLYPH: Record<LiveState, GlyphKind> = {
   ended: "ended",
 };
 
+/** The core's words for a sign-in (`registry/program_status.rs`). */
+const SIGN_IN_PHRASE = "Needs Sign-In";
+
+/** A sign-in is no question: it stays locked until the person signs in, so it takes the padlock. */
+const SIGN_IN_WAIT = { status: "needs-permission", signIn: true } as const;
+
+/**
+ * What the kind a harness reports for its wait (`Attention.asked_for`) makes of the row. A permission takes the padlock; a
+ * question, a wait the harness doesn't name and a program's call, which has no kind, stay the "?".
+ */
+function waitKind(asked_for: NonNullable<SessionInfo["attention"]>["asked_for"]): Pick<RowModel, "status" | "signIn"> {
+  if (asked_for === "sign_in") return SIGN_IN_WAIT;
+  return { status: asked_for === "permission" ? "needs-permission" : "needs-question" };
+}
+
 /** The row fields a live status gives. What the status line has not reported is left out, not zero. `now` is passed in so a row is a pure function of its input. */
-function liveRow(live: LiveStatus, stuck: SessionInfo["stuck"], now: number): Pick<RowModel, "status" | "phrase" | "detail" | "waitingMs" | "ageMs" | "model" | "effort" | "contextPct" | "subagents" | "recap"> {
+function liveRow(live: LiveStatus, stuck: SessionInfo["stuck"], now: number): Pick<RowModel, "status" | "signIn" | "phrase" | "detail" | "waitingMs" | "ageMs" | "model" | "effort" | "contextPct" | "subagents" | "recap"> {
   const since = Math.max(0, now - live.since_ms);
   const reason = live.state === "working" && stuck !== null ? stuck.reason === "repeat" ? "Same Command 9× in 4 Min" : "No Progress for 10 Min" : null;
   return {
     status: reason !== null ? "stuck" : GLYPH[live.state],
+    // A report's sign-in reaches a row with live status as a question, and its words are all the core says of its kind there.
+    ...(live.state === "needs_question" && live.phrase === SIGN_IN_PHRASE ? SIGN_IN_WAIT : {}),
     phrase: reason ?? (live.state === "done" && live.recap !== null ? `${live.phrase} · ${live.recap.text}` : live.phrase),
-    // What the phrase leaves out (a command's first line, or a file): the row doesn't draw it, the permission lane does.
+    // What the phrase leaves out (a command's first line, or a file): the row doesn't draw it, a wait's one-liner in Departures does.
     ...(live.detail === undefined ? {} : { detail: live.detail }),
     ...(live.state === "needs_permission" || live.state === "needs_question" ? { waitingMs: since } : {}),
     ...(live.state === "done" ? { ageMs: since } : {}),
@@ -96,12 +113,24 @@ function liveRow(live: LiveStatus, stuck: SessionInfo["stuck"], now: number): Pi
 }
 
 /**
+ * The core's `attention` when it is the wait the row shows, which then gives the row its time: a bell, a command's end or a
+ * harness's own report on a tab with no live status, or a limited one over it. Null on a row that shows none: one with no
+ * process, paused, or a recognised harness's.
+ */
+function shownAttention(info: SessionInfo): SessionInfo["attention"] {
+  if (info.state.kind !== "running" || info.paused || isRecognised(info.harness ?? null)) return null;
+  return info.attention !== null && (info.live === null || info.attention.limited === true) ? info.attention : null;
+}
+
+/**
  * How often the rows' ages need recounting: every second while a session waits for you or an age shown is under a minute
  * (it shows seconds), every half minute when the ages shown are in minutes, and never when no row shows one.
  */
 export function ageTick(infos: SessionInfo[], now: number): number | undefined {
   let tick: number | undefined;
-  for (const { live } of infos) {
+  for (const info of infos) {
+    if (shownAttention(info) !== null) return 1000;
+    const { live } = info;
     if (live === null) continue;
     if (live.state === "needs_permission" || live.state === "needs_question") return 1000;
     const ages = [...(live.state === "done" ? [live.since_ms] : []), ...(live.recap === null ? [] : [live.recap.at_ms])];
@@ -221,11 +250,13 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
   if (recognised) return { ...base, status: "none", phrase: "" };
   // A limited Needs you shows over live status too: on a live row only the core's "the agent shows its own prompt" sets
   // one (Antigravity's status line), and its hooks keep the row live meanwhile. A bell stays behind live status.
-  if (info.attention !== null && (info.live === null || info.attention.limited === true)) {
-    const message = info.attention.message ?? "Wants Your Attention";
+  const attention = shownAttention(info);
+  if (attention !== null) {
+    const message = attention.message ?? "Wants Your Attention";
+    const waitingMs = Math.max(0, now - attention.since_ms);
     // `limited` says the agent's own prompt raised this. The row's status is limited only where it has no live one.
-    if (info.attention.limited === true && info.live === null) return { ...base, status: "needs-question", phrase: `${message} · ${LIMITED_NOTE}`, note: LIMITED_NOTE };
-    return { ...base, status: "needs-question", phrase: message };
+    if (attention.limited === true && info.live === null) return { ...base, status: "needs-question", phrase: `${message} · ${LIMITED_NOTE}`, note: LIMITED_NOTE, waitingMs };
+    return { ...base, ...waitKind(attention.asked_for), phrase: message, waitingMs, ...(attention.ended ? { commandEnded: true } : {}) };
   }
   if (launched && harness !== null) {
     if (info.live !== null) return { ...base, ...liveRow(info.live, info.stuck, now) };

@@ -705,6 +705,7 @@ async fn a_resumed_conversation_stays_refused_after_it_ran_and_left_in_another_t
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     for agent in ["claude", "codex"] {
         let env = env_with(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), waiter());
@@ -858,6 +859,7 @@ async fn a_conversation_resumed_in_the_sidebars_shell_is_refused_once_that_shell
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     for agent in ["claude", "codex"] {
         for left_by in [None, Some("its end"), Some("the prompt")] {
@@ -1034,6 +1036,7 @@ async fn resume_goes_on_for_the_conversation_that_left_a_shell_tab_and_not_for_t
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         };
         env.state.registry().mark("t9", mark, &away);
     };

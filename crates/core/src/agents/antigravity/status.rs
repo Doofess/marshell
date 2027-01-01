@@ -132,10 +132,61 @@ pub fn confirmation_pending(body: &Value) -> Option<bool> {
     Some(object.get("tool_confirmation_pending").and_then(Value::as_bool) == Some(true))
 }
 
+/// What a row says while agy waits for the person to review its plan.
+pub const PLAN_TO_REVIEW: &str = "Has a Plan to Approve";
+
+/// Whether hook event `body` wrote an artifact that asks for the person's review, as agy's plan does. Its walkthrough asks
+/// for none. None for any other event, and for a write that failed. The summary and the text in the body are never read.
+pub fn asks_for_review(body: &Value) -> Option<bool> {
+    let wrote = body.get("hook_event_name").and_then(Value::as_str) == Some("PostToolUse");
+    if !wrote || str_at(body, "/error").is_some() {
+        return None;
+    }
+    let artifact = body.pointer("/toolCall/args/ArtifactMetadata")?.as_object()?;
+    Some(artifact.get("RequestFeedback").and_then(Value::as_bool) == Some(true))
+}
+
+/// Whether a `Stop` ended only the turn in front, while something it started still works: a subagent, in the one recording
+/// that says so. A version that doesn't tell has ended all of it.
+pub fn still_works(body: &Value) -> bool {
+    body.get("fullyIdle").and_then(Value::as_bool) == Some(false)
+}
+
+/// Whether status line `body` says that agy shows an artifact for review, and no tool's prompt.
+pub fn reviewing(body: &Value) -> bool {
+    str_at(body, "/agent_state") == Some("reviewing") && confirmation_pending(body) != Some(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_written_artifact_says_whether_it_asks_for_a_review() {
+        let wrote = |name: &str, error: &str, args: Value| {
+            asks_for_review(&json!({
+                "hook_event_name": name, "error": error, "toolCall": {"name": "write_file", "args": args},
+            }))
+        };
+        let plan = json!({"ArtifactMetadata": {"RequestFeedback": true}});
+        assert_eq!(wrote("PostToolUse", "", plan.clone()), Some(true));
+        assert_eq!(wrote("PostToolUse", "denied", plan.clone()), None);
+        assert_eq!(wrote("PreToolUse", "", plan), None);
+        let walkthrough = json!({"ArtifactMetadata": {"RequestFeedback": false}});
+        assert_eq!(wrote("PostToolUse", "", walkthrough), Some(false));
+        assert_eq!(wrote("PostToolUse", "", json!({"Path": "a.rs"})), None);
+    }
+
+    #[test]
+    fn a_status_line_reviews_only_where_no_tools_prompt_shows() {
+        assert!(reviewing(&json!({"agent_state": "reviewing"})));
+        assert!(!reviewing(
+            &json!({"agent_state": "reviewing", "tool_confirmation_pending": true})
+        ));
+        assert!(!reviewing(&json!({"agent_state": "idle"})));
+        assert!(!reviewing(&json!({})));
+    }
 
     macro_rules! hook {
         ($name:literal, $event:literal) => {{

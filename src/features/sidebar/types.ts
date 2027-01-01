@@ -42,7 +42,7 @@ export type RowModel = {
   finished?: number;
   /** Line 2, e.g. "Wants to run `npm test`". */
   phrase: string;
-  /** What `phrase` leaves out, from the core's live status: a command's first line or a file. The row never draws it; the permission lane shows it. */
+  /** What `phrase` leaves out, from the core's live status: a command's first line or a file. The row never draws it; a wait's one-liner in Departures shows it. */
   detail?: string;
   /** The row offers "set up": a Claude Code session whose hooks are not installed, so its status is limited. */
   setupLink?: boolean;
@@ -54,6 +54,13 @@ export type RowModel = {
   statusNote?: string;
   /** Needs-you only: how long it has waited. */
   waitingMs?: number;
+  /**
+   * Needs-you only: no program called, a command ended in a shell tab the person left (#800). Nothing asked, so no page
+   * calls it a question (#801): its name says "Needs you" and its glyph is the check.
+   */
+  commandEnded?: boolean;
+  /** Needs-you only: the harness waits for the person to sign in. Neither a question nor a permission: the padlock, and "Needs you" in its name. */
+  signIn?: boolean;
   /** Done or ended: time since. */
   ageMs?: number;
   /** Undefined hides the ring. */
@@ -61,6 +68,8 @@ export type RowModel = {
   muted?: boolean;
   /** Its unread check came from Mark unread, not from a cycle finishing: the glyph does not draw it in. */
   marked?: boolean;
+  /** An unread Done the person has clicked (`useHeededDones` says what counts), so it neither tints nor pulses (#801). The check and the dot stay. */
+  heeded?: boolean;
   elevated?: boolean;
   mode?: Mode;
   model?: string;

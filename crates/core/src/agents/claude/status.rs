@@ -1,6 +1,6 @@
 //! Folds Claude Code's hook events and status line into a session's live status.
 
-use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank, is_mcp_tool, wants};
+use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WAITING_PHRASE, WORKING, blank, is_mcp_tool, wants};
 use serde_json::Value;
 use stackade_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 
@@ -10,7 +10,8 @@ use stackade_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 /// Left out: a `Stop`'s `last_assistant_message`, though each recording has it. Claude Code documents it as optional
 /// (`last_assistant_message?`, https://code.claude.com/docs/en/agent-sdk/typescript, read 2026-12-26), and without it the
 /// row only keeps the recap it had. A `StopFailure`'s is left out too: it is read where StackADE has no line for the
-/// `error`, and without it the row still reads Error, with "API Error" for the words. `background_tasks` is documented as
+/// `error`, and without it the row still reads Error, with "API Error" for the words. A `Notification`'s `message` too: it
+/// only tells a plan's prompt from a tool's, and without it the row says a tool's. `background_tasks` is documented as
 /// optional as well, and stays: without it a turn whose subagents still run would read Done.
 pub const NEEDED: NeededFields = &[
     ("SessionStart", &[SESSION]),
@@ -32,9 +33,6 @@ pub const NEEDED: NeededFields = &[
 
 /// The session an event came from.
 const SESSION: Needed = Needed::Value("/session_id");
-
-/// The main turn has stopped while background subagents are still running.
-pub const WAITING_PHRASE: &str = "Waiting for Subagents";
 
 /// A ring's colour band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +154,16 @@ pub fn is_question_tool(tool: &Value) -> bool {
     tool == "AskUserQuestion"
 }
 
+/// The tool that ends plan mode: its permission request asks for a yes to the plan.
+const PLAN_TOOL: &str = "ExitPlanMode";
+
+/// What the row says while a plan waits for its yes.
+const PLAN: &str = "Has a Plan to Approve";
+
+/// The message of the `permission_prompt` notification that is of a plan, as 2.1.358 sends it
+/// (`docs/research/2026-12-31-claude-code-waits.md`). It names no tool. Any other wording reads as a tool's prompt.
+const PLAN_NOTICE: &str = "Claude Code needs your approval for the plan";
+
 /// The MCP tool a tool call or a permission request names, whose server the fold wants by its configured name. None for
 /// any other event or tool.
 pub fn mcp_tool_of(body: &Value) -> Option<&str> {
@@ -254,6 +262,8 @@ pub fn fold_event_with(
             LiveState::NeedsPermission | LiveState::NeedsQuestion => (LiveState::Working, "Thinking".to_string(), None),
             _ => (LiveState::Working, next.phrase.clone(), kept),
         },
+        // The plan's own approval is a yes or a no like a tool's, so it takes the same answer keys.
+        "PermissionRequest" if body["tool_name"] == PLAN_TOOL => (LiveState::NeedsPermission, PLAN.to_string(), None),
         "PermissionRequest" => (
             LiveState::NeedsPermission,
             wants(&tool_phrase(body, server)),
@@ -272,7 +282,11 @@ pub fn fold_event_with(
             },
             // A question on the row is what the notification is about.
             Some("permission_prompt") if next.state != LiveState::NeedsQuestion => {
-                (LiveState::NeedsPermission, wants(&next.phrase), kept)
+                if next.phrase == PLAN || str_at(body, "/message") == Some(PLAN_NOTICE) {
+                    (LiveState::NeedsPermission, PLAN.to_string(), None)
+                } else {
+                    (LiveState::NeedsPermission, wants(&next.phrase), kept)
+                }
             }
             _ => (next.state, next.phrase.clone(), kept),
         },
@@ -365,6 +379,63 @@ mod tests {
             )))
             .unwrap()
         };
+    }
+
+    /// A body recorded from 2.1.358 (#797).
+    macro_rules! asked {
+        ($name:literal) => {
+            serde_json::from_str::<Value>(include_str!(concat!(
+                "../../../tests/fixtures/claude/2.1.358/",
+                $name,
+                ".json"
+            )))
+            .unwrap()
+        };
+    }
+
+    /// #797: the plan to approve is a permission request of its own tool, and its notification comes six seconds later.
+    #[test]
+    fn a_plan_to_approve_says_so_until_its_answer() {
+        let fold = |prev: Option<&LiveStatus>, body: Value, at| fold_event(prev, &body, at).unwrap();
+        let written = fold(None, asked!("PreToolUse-plan"), 1);
+        assert_eq!(
+            (written.state, written.phrase.as_str()),
+            (LiveState::Working, "Working")
+        );
+        let plan = fold(Some(&written), asked!("PermissionRequest-plan"), 2);
+        let says = |live: &LiveStatus| (live.state, live.phrase.clone(), live.detail.clone(), live.since_ms);
+        let waits = (LiveState::NeedsPermission, "Has a Plan to Approve".to_string(), None, 2);
+        assert_eq!(says(&plan), waits);
+        for notification in [asked!("Notification-plan"), asked!("Notification-permission")] {
+            assert_eq!(says(&fold(Some(&plan), notification, 3)), waits);
+        }
+        let approved = fold(Some(&plan), asked!("PostToolUse-plan"), 4);
+        assert_eq!(
+            (approved.state, approved.phrase.as_str()),
+            (LiveState::Working, "Thinking")
+        );
+        // The request never reached StackADE: the notification's own words tell of it.
+        let told = fold(Some(&written), asked!("Notification-plan"), 3);
+        assert_eq!(
+            (told.state, told.phrase.as_str()),
+            (LiveState::NeedsPermission, "Has a Plan to Approve")
+        );
+        // Any other prompt's is a tool's, as before.
+        let other = fold(Some(&written), asked!("Notification-permission"), 3);
+        assert_eq!(other.phrase, "Wants to Use a Tool");
+    }
+
+    #[test]
+    fn the_question_of_2_1_358_reads_as_a_question() {
+        let asks = fold_event(None, &asked!("PreToolUse-question"), 1).unwrap();
+        let request = fold_event(Some(&asks), &asked!("PermissionRequest-question"), 2).unwrap();
+        let noticed = fold_event(Some(&request), &asked!("Notification-permission"), 3).unwrap();
+        for live in [asks, request, noticed] {
+            assert_eq!(
+                (live.state, live.phrase.as_str(), live.since_ms),
+                (LiveState::NeedsQuestion, "Has a Question", 1)
+            );
+        }
     }
 
     #[test]

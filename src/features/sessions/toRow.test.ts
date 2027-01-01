@@ -3,7 +3,12 @@ import type { LiveStatus } from "../../generated/LiveStatus";
 import type { Profile } from "../../generated/Profile";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import { isAgentId } from "../../components/AgentMark/agents";
+import { laneEntries } from "../approval/fromCore";
+import { boardRows, splitGroups } from "../departures/board";
+import { gateRows } from "../departures/liveBoard";
+import { nextWaiting } from "../lane/laneLayout";
 import { rowLabel, rowTitle } from "../sidebar/labels";
+import { traySessions } from "../tray/useTray";
 import { RECOGNISED_IDS } from "./recognised";
 import { ageTick, dropGoneSetupTabs, nameAgents, planRing, toRow } from "./toRow";
 
@@ -63,6 +68,15 @@ describe("which rows are a plain shell at its prompt, so their name says no Idle
 });
 
 describe("toRow", () => {
+  // #801: a shell command's end (#800) is Needs you, and nothing asked: the row says so, so no page calls it a question.
+  it("marks a command's end, and no program's call", () => {
+    const ended = toRow(info({ attention: { message: "Command Finished", since_ms: 1000, ended: true } }), PROFILES);
+    expect(ended).toMatchObject({ status: "needs-question", phrase: "Command Finished", commandEnded: true });
+    expect(toRow(info({ attention: { message: "Build done", since_ms: 1000 } }), PROFILES)).not.toHaveProperty("commandEnded");
+    // The wait's time follows it (#802).
+    expect(rowLabel(ended)).toMatch(/Needs you, \d/);
+    expect(rowLabel(ended)).not.toMatch(/question/i);
+  });
   it("attention on a plain shell is needs-question with its message", () => {
     for (const patch of [{}, { command: { kind: "running" } }, { command: { kind: "prompt", last_exit: 2 } }, { foreground: { program: "docker", command_line: "docker build .", agent: null } }] satisfies Partial<SessionInfo>[]) {
       const row = toRow(info({ ...patch, attention: { message: "Build done", since_ms: 1000 } }), PROFILES);
@@ -595,6 +609,43 @@ describe("toRow: live status", () => {
   });
   it("lets live status win over a missing setup", () => {
     expect(toRow(claude(live({ state: "working", phrase: "Thinking" })), PROFILES, { claude: "none" }, NOW)).toMatchObject({ status: "working", phrase: "Thinking" });
+  });
+});
+
+// #791 "The time stays in the data": a bell, a command's end and a harness's own report come with no live status, and
+// still have a time, which orders the tray, Departures and Ctrl+Shift+N and is said in the row's name (#802).
+describe("a wait without a hook keeps its time", () => {
+  const NOW = 1_000_000;
+  const live = { state: "needs_question", phrase: "Has a Question", since_ms: NOW - 60_000, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 } satisfies LiveStatus;
+  const waits = [
+    info({ tab_id: "newer", agent: "claude", live }),
+    info({ tab_id: "bell", attention: { message: "Build done", since_ms: NOW - 180_000 } }),
+    info({ tab_id: "ended", attention: { message: "Command Finished", since_ms: NOW - 240_000, ended: true } }),
+    info({ tab_id: "trust", agent: "codex", attention: { message: "Asks to Trust This Folder", since_ms: NOW - 120_000, asked_for: "permission" } }),
+    info({ tab_id: "limited", agent: "antigravity", attention: { message: "Waiting for You in the Terminal", since_ms: NOW - 300_000, limited: true } }),
+  ];
+  const rows = waits.map((i) => toRow(i, PROFILES, undefined, NOW));
+  const oldestFirst = ["limited", "ended", "bell", "trust", "newer"];
+
+  it("orders Ctrl+Shift+N, the tray and Departures oldest first", () => {
+    const entries = laneEntries([], rows, NOW);
+    expect(entries.map((e) => e.tab)).toEqual(oldestFirst);
+    expect(nextWaiting(entries)?.request.tab).toBe("limited");
+    expect(traySessions(entries, rows).map((s) => s.id)).toEqual(oldestFirst);
+    expect(splitGroups(boardRows(gateRows(rows, entries))).gate.map((r) => r.id)).toEqual(oldestFirst);
+  });
+  it("says the time in the row's name, and counts it from the rows' clock", () => {
+    expect(rowLabel(rows[1]!)).toContain("3m.");
+    expect(rowLabel(toRow(waits[1]!, PROFILES, undefined, NOW + 60_000))).toContain("4m.");
+  });
+  it("recounts the time every second while the attention is what the row shows", () => {
+    for (const shown of waits.slice(1)) expect(ageTick([shown], NOW), shown.tab_id).toBe(1000);
+  });
+  it("does not for a row that shows no wait", () => {
+    const attention = { message: "Build done", since_ms: NOW - 600_000 };
+    for (const patch of [{ state: { kind: "ended" } }, { state: { kind: "exited", code: 1 } }, { paused: true }, { harness: RECOGNISED_IDS[0]! }, { agent: "claude", live: { ...live, state: "working" } }] satisfies Partial<SessionInfo>[]) {
+      expect(ageTick([info({ ...patch, attention })], NOW), JSON.stringify(patch)).toBeUndefined();
+    }
   });
 });
 

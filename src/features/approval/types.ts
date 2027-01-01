@@ -36,10 +36,14 @@ export type ApprovalRequest = {
   elevated?: boolean;
   /** The session's tab, so the card can jump to it and the badge can tell muted sessions. */
   tab: string;
-  /** A session needing you with no held request (the CLI asks in its own terminal): a one-liner that jumps to the session, never the full card. */
+  /** A session needing you with no held request (the CLI asks in its own terminal): said by its row and never a card. Departures alone draws it as a one-liner. */
   terminalOnly?: boolean;
   /** What a terminal-only entry's session waits for, from its row's status; its `detail` carries only the row's phrase. */
   asks?: "permission" | "question";
+  /** A terminal-only entry for a shell command that ended (#800): nothing was asked (#801). */
+  commandEnded?: boolean;
+  /** A terminal-only entry for a sign-in: neither a question nor a permission (`RowModel.signIn`). */
+  signIn?: boolean;
   /** An answer is on its way: the card is inert. */
   busy?: boolean;
   /** One-shot: the receipt is leaving (140 ms). */

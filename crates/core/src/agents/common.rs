@@ -360,6 +360,9 @@ pub fn is_ours(entry: &Value) -> bool {
 /// The row's phrase for a tool it has no phrase for.
 pub(crate) const WORKING: &str = "Working";
 
+/// The main turn has stopped while background subagents are still running.
+pub(crate) const WAITING_PHRASE: &str = "Waiting for Subagents";
+
 /// How many characters of a command's first line, or a file, a status's `detail` keeps.
 pub(crate) const DETAIL_MAX: usize = 200;
 

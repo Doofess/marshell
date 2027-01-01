@@ -34,6 +34,7 @@
     "allow-cancel-capture",
     "allow-read-clipboard-image",
     "allow-read-clipboard-text",
+    "allow-write-clipboard-text",
     "allow-set-badge",
     "allow-set-tray",
     "allow-notification-link",

@@ -4,6 +4,7 @@ pub mod compact;
 pub mod extensions;
 pub mod hooks;
 pub(crate) mod library;
+pub mod panel;
 pub mod request;
 pub mod status;
 pub mod stuck;

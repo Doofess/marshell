@@ -10,7 +10,7 @@ import { filterCommands, filterSessions, highlight, sessionDetail, type Hit, typ
 import { emptyBox } from "./paletteList";
 import { rankFiles, splitPath, type FileHit } from "../preview/quickOpen";
 import type { PaletteSession } from "./fixtures";
-import { nameAndStatus, namedStatus, spokenLabel } from "../sidebar/labels";
+import { drawnStatus, nameAndStatus, namedStatus, plainWait, spokenLabel } from "../sidebar/labels";
 import { listFailed } from "../files/filesWait";
 import "./Palette.css";
 
@@ -88,7 +88,7 @@ function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: Sess
       id={id}
       role="option"
       {...selectedProps(active, "selected", "palette__opt")}
-      aria-label={nameAndStatus(`Go to ${spokenLabel(s)}, ${detail}`, namedStatus({ agent: s.kind, status: s.status, note: s.note }))}
+      aria-label={nameAndStatus(`Go to ${spokenLabel(s)}, ${detail}`, namedStatus({ agent: s.kind, status: s.status, note: s.note }), plainWait(s))}
       data-kind="session"
       data-active={active || undefined}
       onClick={() => onRun?.(`session:${s.id}`)}
@@ -105,7 +105,7 @@ function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: Sess
         </span>
       </span>
       <span className="palette__status" aria-hidden="true">
-        {drawsGlyph(s.status) && <StatusGlyph kind={s.status} muted={s.muted} marked={s.marked} />}
+        {drawsGlyph(s.status) && <StatusGlyph kind={drawnStatus(s.status, s.commandEnded)} muted={s.muted} marked={s.marked} />}
       </span>
     </li>
   );

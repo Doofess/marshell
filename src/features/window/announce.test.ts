@@ -124,6 +124,28 @@ describe("statusSentence: what 'Read the focused terminal's status' says", () =>
   });
 });
 
+// #801: a command's end is no question. A screen reader hears "Command Finished".
+describe("a shell command's end is said as one", () => {
+  const ended = { ...row("needs-question"), name: "pwsh", project: "my-app", agent: "powershell" as const, phrase: "Command Finished", commandEnded: true };
+
+  it("is announced when it arrives on the focused terminal, with its place for a repeated name", () => {
+    expect(sessionAnnouncement(ended)).toBe("pwsh, Command finished");
+    const first = nextAnnouncement(null, { ...ended, status: "working", commandEnded: undefined });
+    expect(nextAnnouncement(first, ended).text).toBe("my-app · pwsh, Command finished");
+    expect(nextAnnouncement(first, { ...ended, twin: { index: 2, of: 3 } }).text).toBe("my-app · pwsh, 2 of 3, Command finished");
+  });
+  it("is said once by Next unread", () => {
+    expect(arrivalAnnouncement(ended)).toBe("my-app · pwsh, Command finished");
+  });
+  it("reads as Needs you when the status is asked for", () => {
+    expect(statusSentence(ended)).toBe("my-app · pwsh: Needs you. Command finished");
+  });
+  it("is still heard as something that needs the person", () => {
+    const first = nextAnnouncement(null, { ...ended, status: "working", commandEnded: undefined });
+    expect(nextAnnouncement(first, ended, "needs-you").text).not.toBe("");
+  });
+});
+
 describe("laneAnnouncement: a request arriving anywhere is something that needs you", () => {
   it("counts distinct tabs, including a sending card only once", () => {
     const a = { ...APPROVALS.safeBash, tab: "a" };

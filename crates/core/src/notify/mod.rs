@@ -5,6 +5,7 @@ pub mod clock;
 pub mod copy;
 pub mod engine;
 
+use crate::registry::now_ms;
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -72,9 +73,11 @@ pub fn spawn(state: crate::server::AppState, sink: NotifySink) -> tokio::task::J
             }
             let now = std::time::Instant::now();
             view.borrow_and_update();
-            let snapshot = registry.borrow_and_update().clone();
+            registry.borrow_and_update();
+            let (snapshot, waits) = state.registry().snapshot_to_tell();
             let minute = clock::local_minute_of_day();
-            for request in poll(&state, &mut engine, &snapshot, minute, now) {
+            let wall_ms = now_ms();
+            for request in poll(&state, &mut engine, &snapshot, &waits, minute, now, wall_ms) {
                 sink(request);
             }
         }
@@ -85,11 +88,16 @@ fn poll(
     state: &crate::server::AppState,
     engine: &mut engine::Engine,
     snapshot: &stackade_protocol::api::SessionsSnapshot,
+    waits: &crate::registry::ReportedWaits,
     minute: u16,
     now: std::time::Instant,
+    wall_ms: u64,
 ) -> Vec<NotifyRequest> {
     // Check the shell's flag on every tick, even when the webview reports nothing new.
+    // Recorded for the view that held until now too: a look that finds the window left says it was in front until now.
+    engine.note_front(wall_ms, now);
     engine.set_view(state.effective_view(), now);
+    engine.note_front(wall_ms, now);
     let holds = state.holds().views();
     let settings = state.notify_settings();
     // A harness launched from the launcher runs in a shell that stays when it exits: only the registry's end mark
@@ -107,7 +115,16 @@ fn poll(
         .iter()
         .filter_map(|s| Some((s.tab_id.clone(), state.registry().own_agent_hooks(&s.tab_id)?)))
         .collect();
-    let mut requests = engine.observe(snapshot, &holds, &launched_exited, &own_hooks, &settings, minute, now);
+    let mut requests = engine.observe(
+        snapshot,
+        waits,
+        &holds,
+        &launched_exited,
+        &own_hooks,
+        &settings,
+        minute,
+        now,
+    );
     requests.extend(engine.tick(&settings, minute, now));
     if state.notify_paused() {
         engine.discard_pending();
@@ -125,6 +142,18 @@ mod tests {
     };
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
+
+    /// The notifier's look at rows whose waits all have their words.
+    fn poll(
+        state: &AppState,
+        engine: &mut engine::Engine,
+        snapshot: &SessionsSnapshot,
+        minute: u16,
+        now: Instant,
+    ) -> Vec<NotifyRequest> {
+        // These rows' times are small numbers, so the window was in front before any of them.
+        super::poll(state, engine, snapshot, &Default::default(), minute, now, 0)
+    }
 
     fn snapshot(state: LiveState, since_ms: u64) -> SessionsSnapshot {
         SessionsSnapshot {
@@ -250,6 +279,169 @@ mod tests {
         assert!(poll(&state, &mut engine, &snap, 720, start + Duration::from_secs(5)).is_empty());
     }
 
+    /// #810: the notifier records when the window was in front by the clock that dates the rows, also on the look that
+    /// finds it left. A Stop the registry held back then says nothing when its row reads Done.
+    #[test]
+    fn a_done_dated_while_the_window_was_in_front_says_nothing_after_it_is_left() {
+        let home = tempfile::tempdir().unwrap();
+        let state = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]);
+        let view = |window_focused| UiView {
+            window_focused,
+            visible_tabs: Vec::new(),
+            main_tab: None,
+            selected_tab: None,
+        };
+        let start = Instant::now();
+        let mut engine = engine::Engine::starting_at(start);
+        let mut look = |state_of: LiveState, since_ms: u64, secs: u64| {
+            let rows = snapshot(state_of, since_ms);
+            let now = start + Duration::from_secs(secs);
+            super::poll(&state, &mut engine, &rows, &Default::default(), 720, now, secs * 1_000)
+        };
+        state.report_view(view(true));
+        assert!(look(LiveState::Working, 1, 40).is_empty());
+        state.report_view(view(false));
+        assert!(look(LiveState::Done, 40_500, 42).is_empty());
+        assert!(look(LiveState::Working, 50_000, 50).is_empty());
+        let told = look(LiveState::Done, 80_000, 80);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].sound, Some(SoundKind::Done));
+    }
+
+    /// Looks at a tab whose window was in front until 41 s, when the PC's clock said 1,001,000 ms: what it read at `secs`, the
+    /// state the row has then and since when, and the sounds that makes.
+    fn sounds_after_leaving(looks: &[(u64, u64, LiveState, u64, &[SoundKind])], why: &str) {
+        let home = tempfile::tempdir().unwrap();
+        let state = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]);
+        let start = Instant::now();
+        let mut engine = engine::Engine::starting_at(start);
+        let mut look = |secs: u64, wall_ms: u64, rows: &SessionsSnapshot| {
+            let now = start + Duration::from_secs(secs);
+            super::poll(&state, &mut engine, rows, &Default::default(), 720, now, wall_ms)
+        };
+        let mut row = snapshot(LiveState::Working, 1);
+        for (secs, window_focused) in [(1, true), (40, true), (41, false)] {
+            state.report_view(UiView {
+                window_focused,
+                visible_tabs: Vec::new(),
+                main_tab: None,
+                selected_tab: None,
+            });
+            assert!(look(secs, 960_000 + secs * 1_000, &row).is_empty(), "{why}");
+        }
+        for (secs, wall_ms, state_of, since_ms, sounds) in looks {
+            row = snapshot(*state_of, *since_ms);
+            let told = look(*secs, *wall_ms, &row);
+            let heard: Vec<_> = told.iter().filter_map(|t| t.sound).collect();
+            assert_eq!(&heard, sounds, "{why}, at {secs} s");
+            assert!(told.iter().all(|t| t.banner.is_some()), "{why}, at {secs} s");
+        }
+    }
+
+    /// The PC's clock set back after the window was left: what comes then is dated before the window was last in front, and
+    /// is told as ever, with its reminder. So is a wait that the clock's first look finds already.
+    #[test]
+    fn a_clock_set_back_after_the_window_was_left_hides_nothing() {
+        use LiveState::{Done, NeedsPermission, Working};
+        sounds_after_leaving(
+            &[
+                (50, 410_000, NeedsPermission, 410_000, &[SoundKind::NeedsYou]),
+                (51, 411_000, NeedsPermission, 410_000, &[]),
+                (111, 471_000, NeedsPermission, 410_000, &[SoundKind::Escalation]),
+                (120, 480_000, Working, 480_000, &[]),
+                (200, 560_000, Done, 559_900, &[SoundKind::Done]),
+                // Set back once more.
+                (210, 100_000, NeedsPermission, 99_900, &[SoundKind::NeedsYou]),
+            ],
+            "ten minutes back",
+        );
+        // A small step back still tells what came long enough before the window was left from what comes now (#810).
+        sounds_after_leaving(&[(43, 1_000_000, Done, 996_000, &[])], "three seconds back");
+    }
+
+    /// Set forward it hides nothing and tells nothing again.
+    #[test]
+    fn a_clock_set_forward_after_the_window_was_left_tells_each_thing_once() {
+        use LiveState::{Done, NeedsPermission, Working};
+        sounds_after_leaving(
+            &[
+                (50, 1_010_000, NeedsPermission, 1_010_000, &[SoundKind::NeedsYou]),
+                (51, 1_611_000, NeedsPermission, 1_010_000, &[]),
+                (111, 1_671_000, NeedsPermission, 1_010_000, &[SoundKind::Escalation]),
+                (180, 1_740_000, NeedsPermission, 1_010_000, &[]),
+                (190, 1_750_000, Working, 1_750_000, &[]),
+                (200, 1_760_000, Done, 1_759_900, &[SoundKind::Done]),
+            ],
+            "ten minutes forward",
+        );
+        let came_before_it = &[SoundKind::NeedsYou];
+        sounds_after_leaving(
+            &[(43, 1_603_000, NeedsPermission, 1_002_900, came_before_it)],
+            "after the window was left",
+        );
+        sounds_after_leaving(&[(43, 1_603_000, Done, 1_000_900, &[])], "in front");
+    }
+
+    /// #810: a command that called while the window was in front, and calls again once it is left, is told then: once, with
+    /// its one reminder. Its row keeps the first call's time, also where "Command Finished" took its place in between.
+    #[test]
+    fn a_call_that_comes_again_after_the_window_is_left_is_told_once() {
+        use crate::pty::Mark;
+        for (why, between) in [("it runs on", vec![]), ("it ended", vec![Mark::Finished(Some(0))])] {
+            let home = tempfile::tempdir().unwrap();
+            let state = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]);
+            let reg = state.registry();
+            reg.reserve("sh", launched("sh", None));
+            let mark = |mark: Mark| {
+                // Later than the last look by the clock that dates the calls.
+                std::thread::sleep(Duration::from_millis(5));
+                reg.mark("sh", mark, &state.effective_view());
+            };
+            let view = |window_focused| UiView {
+                window_focused,
+                visible_tabs: vec!["other".into()],
+                main_tab: Some("other".into()),
+                selected_tab: None,
+            };
+            let start = Instant::now();
+            let mut engine = engine::Engine::starting_at(start);
+            let mut look = |secs| {
+                let (rows, waits) = reg.snapshot_to_tell();
+                let now = start + Duration::from_secs(secs);
+                super::poll(&state, &mut engine, &rows, &waits, 720, now, now_ms())
+            };
+            let since = || reg.row("sh").unwrap().attention.map(|a| a.since_ms);
+            state.report_view(view(true));
+            mark(Mark::Executed);
+            assert!(look(0).is_empty());
+            mark(Mark::Bell);
+            let first = since();
+            assert!(first.is_some());
+            assert!(look(1).is_empty(), "{why}: in front");
+            for other in between {
+                mark(other);
+            }
+            state.report_view(view(false));
+            assert!(look(2).is_empty(), "{why}: leaving");
+            mark(Mark::Notify(Some("Approve?".into())));
+            let told = look(3);
+            assert_eq!(told.len(), 1, "{why}: {told:?}");
+            assert_eq!(told[0].sound, Some(SoundKind::NeedsYou));
+            assert_eq!(told[0].banner.as_ref().unwrap().body, "Approve?");
+            assert_eq!(since(), first, "{why}: the row's time");
+            for secs in [4, 10, 40] {
+                mark(Mark::Notify(None));
+                assert!(look(secs).is_empty(), "{why}: rings at {secs}");
+            }
+            let reminder = look(63);
+            assert_eq!(reminder.len(), 1, "{why}");
+            assert_eq!(reminder[0].sound, Some(SoundKind::Escalation));
+            mark(Mark::Notify(None));
+            assert!(look(64).is_empty());
+            assert!(look(200).is_empty(), "{why}: one reminder");
+        }
+    }
+
     #[test]
     fn a_view_report_clears_seen_attention_unless_the_window_is_hidden() {
         let home = tempfile::tempdir().unwrap();
@@ -270,6 +462,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
             main_tab: None,
+            selected_tab: None,
         };
         let attention = || state.registry().snapshot().sessions[0].attention.clone();
         state
@@ -304,6 +497,7 @@ mod tests {
             window_focused: true,
             visible_tabs: Vec::new(),
             main_tab: Some("t1".into()),
+            selected_tab: None,
         };
         let attention = || state.registry().snapshot().sessions[0].attention.clone();
         state.report_view(covered.clone());
@@ -332,6 +526,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
             main_tab: None,
+            selected_tab: None,
         };
         state.report_view(view.clone());
         let start = Instant::now();

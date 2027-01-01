@@ -13,7 +13,7 @@
 use super::AppState;
 use super::shell_panel::take_and_adopt;
 use crate::agents::manifest::Agents;
-use crate::profiles::detect::{agent_in_files, agent_in_for_typing, program_of};
+use crate::profiles::detect::{agent_in_files, agent_in_for_typing, agent_place, program_of};
 use crate::pty::{
     Session, ShellState, image_path, on_git_runtime, own_start_len, own_tools_len, process_argv, process_gone,
 };
@@ -115,6 +115,24 @@ fn check_ssh(watch: SshWatch, checked: Option<u64>, epoch: u64) -> bool {
 /// when it is after `now`: the clock was set back since, and how long ago it started can't be told.
 fn start_instant(started: SystemTime, now: SystemTime, at: Instant) -> Option<Instant> {
     at.checked_sub(now.duration_since(started).ok()?)
+}
+
+/// How long after a harness's process started its first status report comes at the earliest. What a printed file reported
+/// just before reaches the tab up to a moment after that start, since the console passes output on late. Of the 41
+/// recorded starts that reported (`needs-you-791\{claude-probe,codex-probe}\runs`, 2026-12-31), the quickest took 168 ms:
+/// Claude Code's folder-trust question in `trust2.jsonl`. The next took 389 ms, and Codex CLI's quickest 1.2 s.
+const BEFORE_IT_REPORTS: Duration = Duration::from_millis(100);
+
+/// A harness's process, and when it can report its status first (`Registry::reports_before`).
+type ReportsFrom = (u32, Instant);
+
+/// The `ReportsFrom` of the harness's process `pid`, which started at `started`. From now on when its start can't be told
+/// (the clock was set back since, or a platform that keeps none): what came before may be a printed file's.
+fn reports_from((pid, _, started): &(u32, String, Option<SystemTime>)) -> ReportsFrom {
+    let now = Instant::now();
+    let started = started.and_then(|started| start_instant(started, SystemTime::now(), now));
+    let since = started.and_then(|started| started.checked_add(BEFORE_IT_REPORTS));
+    (*pid, since.unwrap_or(now))
 }
 
 /// Whether a reading answers `check_ssh` for the epoch it was taken at: it looked at the processes, whether or not it
@@ -263,40 +281,49 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
                 };
                 // At its prompt the shell runs nothing in front, by definition, and so has started nothing. At a trusted
                 // prompt no `ssh` is in front either, so a row that shows one loses it.
-                let (reading, watch, ssh, started) = match looked {
-                    Look::Nothing => {
-                        let ssh = match shell {
+                let read = match looked {
+                    Look::Nothing => Read {
+                        reading: Some(None),
+                        watch: None,
+                        ssh: match shell {
                             Some(_) => SshReading::Absent,
                             None => SshReading::NotRead,
-                        };
-                        (Some(None), None, ssh, Started::Nothing)
-                    }
-                    Look::Whole => {
-                        let read = read(&agents, &session, &is_ssh, prompt);
-                        (read.reading, read.watch, read.ssh, read.started)
-                    }
+                        },
+                        started: Started::Nothing,
+                        reports_from: None,
+                    },
+                    Look::Whole => read(&agents, &session, &is_ssh, prompt),
                     Look::ForSsh => match read(&agents, &session, &is_ssh, prompt) {
                         read @ Read {
                             ssh: SshReading::Found(_),
                             ..
-                        } => (read.reading, read.watch, read.ssh, read.started),
-                        read => (Some(None), None, read.ssh, Started::Nothing),
+                        } => read,
+                        read => Read {
+                            reading: Some(None),
+                            watch: None,
+                            ssh: read.ssh,
+                            started: Started::Nothing,
+                            reports_from: None,
+                        },
                     },
                 };
                 // The session comes back for its epoch at apply time.
-                (target, session, epoch, reading, watch, ssh, read_from, started)
+                (target, session, epoch, read, read_from)
             })
             .collect::<Vec<_>>();
         // `None` when the chain cannot be read: the row keeps what it had.
         let displacing = launched
             .into_iter()
             .map(|(tab, generation, agent, session)| {
-                let pids = session.foreground_chain_pids();
+                let pids = session.foreground_chain_started();
                 let displacing = pids.map(|pids| {
-                    let chain: Vec<String> = pids.iter().map(|(_, name)| name.clone()).collect();
-                    displacing_agent(&agents, &chain, &agent, |at| {
-                        pids.get(at).and_then(|(pid, _)| image_path(*pid))
-                    })
+                    let chain: Vec<String> = pids.iter().map(|(_, name, _)| name.clone()).collect();
+                    let displacing = displacing_agent(&agents, &chain, &agent, |at| {
+                        pids.get(at).and_then(|(pid, _, _)| image_path(*pid))
+                    });
+                    // It is the chain's outermost program.
+                    let reports_from = displacing.as_ref().and_then(|_| pids.first()).map(reports_from);
+                    (displacing, reports_from)
                 });
                 (tab, generation, displacing)
             })
@@ -309,13 +336,24 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
         return;
     };
     for (tab, generation, displacing) in displacing {
-        if let Some(displacing) = displacing {
+        if let Some((displacing, reports_from)) = displacing {
+            // Before the row names the harness, so nothing from before it raises a wait.
+            if let Some(from) = reports_from {
+                st.0.registry.reports_before(&tab, generation, from);
+            }
             st.0.registry.set_displacing_agent(&tab, generation, displacing);
         }
     }
-    // The panel's agent in this pass, if any: the tab, the epoch it was read at and what it runs.
-    let mut panel_agent: Option<(String, u64, Foreground)> = None;
-    for (target, session, epoch, reading, watch, ssh, read_from, started) in readings {
+    // The panel's agent in this pass, if any: the tab, the epoch it was read at, what it runs and when that can report.
+    let mut panel_agent: Option<(String, u64, Foreground, Option<ReportsFrom>)> = None;
+    for (target, session, epoch, read, read_from) in readings {
+        let Read {
+            reading,
+            watch,
+            ssh,
+            started,
+            reports_from,
+        } = read;
         // A reading taken at another epoch says nothing of the `ssh` either.
         if let Target::Row { tab, generation, .. } = &target
             && epoch == session.command_epoch()
@@ -336,13 +374,17 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
         }
         match target {
             Target::Row { tab, generation, .. } => {
+                // As above, before the row names it.
+                if let Some(from) = reports_from {
+                    st.0.registry.reports_before(&tab, generation, from);
+                }
                 st.0.registry.set_read_foreground(&tab, generation, foreground, started)
             }
             Target::Panel { tab } => {
                 if let Some(foreground) = foreground
                     && foreground.agent.is_some()
                 {
-                    panel_agent = Some((tab, epoch, foreground));
+                    panel_agent = Some((tab, epoch, foreground, reports_from));
                 }
             }
         }
@@ -350,10 +392,13 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
     // An agent in the panel moves to the list, once it is confirmed on a second reading. Only if
     // the panel still holds this shell and nobody (the "Open in a pane" button) adopted it first.
     match panel_agent {
-        Some((tab, epoch, foreground)) => {
+        Some((tab, epoch, foreground, reports_from)) => {
             if seen_twice(pending, &tab, epoch, Instant::now())
                 && let Some((adopted, generation)) = take_and_adopt(st, Some(&tab))
             {
+                if let Some(from) = reports_from {
+                    st.0.registry.reports_before(&adopted, generation, from);
+                }
                 st.0.registry.set_foreground(&adopted, generation, Some(foreground));
             }
         }
@@ -466,6 +511,8 @@ struct Read {
     ssh: SshReading,
     /// What the shell itself started (`started_of`).
     started: Started,
+    /// The process of the harness in front, if one is, and when it can have reported its status first (`reports_from`).
+    reports_from: Option<ReportsFrom>,
 }
 
 /// Reads the session's process chain, the deepest process's arguments, a runtime's where it may run the agent, an `ssh`'s
@@ -553,11 +600,22 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
     // From the whole chain, the shell's own start included, on purpose: which hooks may name the row's harness is judged
     // by it (`Started`), and a WSL shell's `wsl` is what lets a hook name one there.
     let started = started_of(chain.as_deref());
+    // The process that names the harness: what it or a program below it reports comes after its own start, not only after
+    // the shell in between's (`cmd`, in which the person printed a file and then typed `codex`).
+    let reports_from = match (&reading, &timed) {
+        (Some(Some(Foreground { agent: Some(_), .. })), Some(timed)) => {
+            agent_place(agents, chain.as_deref().unwrap_or(&[]), &mut argv_at, file_at)
+                .and_then(|(at, _)| timed.get(at))
+                .map(reports_from)
+        }
+        _ => None,
+    };
     Read {
         reading,
         watch,
         ssh,
         started,
+        reports_from,
     }
 }
 
@@ -737,6 +795,20 @@ mod tests {
         assert_eq!(start_instant(now - two, now, at), at.checked_sub(two));
         assert_eq!(start_instant(now, now, at), Some(at));
         assert_eq!(start_instant(now + two, now, at), None);
+    }
+
+    /// A harness whose start can't be told (the clock was set back since, or the platform keeps none) can't have what came
+    /// before the reading taken for its own.
+    #[test]
+    fn a_harness_with_no_known_start_reports_from_the_reading_on() {
+        let before = Instant::now();
+        for started in [None, Some(SystemTime::now() + Duration::from_secs(60))] {
+            let (pid, since) = reports_from(&(7, "codex".into(), started));
+            assert_eq!(pid, 7);
+            assert!(since >= before && since <= Instant::now());
+        }
+        let (_, since) = reports_from(&(7, "codex".into(), Some(SystemTime::now() - Duration::from_secs(2))));
+        assert!(since < before);
     }
 
     /// A reading that looked at the processes settles the check for its epoch, one that couldn't read them too (an

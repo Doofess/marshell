@@ -533,6 +533,7 @@ impl AppState {
         // The tabs of the last run come back as Ended rows. Nothing is started, and this runs before
         // the saver subscribes, so seeding never writes the file.
         let registry = Arc::new(Registry::new());
+        registry.live_status_off(&settings.status_off);
         // Read once here, for the own agents' names, and kept for `agents`.
         let own_agents = crate::agents::own::OwnCache::default();
         let agents = own_agents.get(&home).agents.clone();
@@ -569,6 +570,7 @@ impl AppState {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         });
         let window_hidden: Arc<AtomicBool> = Arc::default();
         // A turn that finishes on a tab on screen is seen at once: the app reports a view only when it changes.
@@ -1422,19 +1424,24 @@ impl AppState {
         *self.0.detected.write().unwrap_or_else(|e| e.into_inner()) = detected;
         *self.0.profiles.lock().unwrap_or_else(|e| e.into_inner()) = merged;
     }
-    /// The WSL distro the tab's shell runs in. None for a tab of any other profile, or an unknown tab.
+    /// The WSL distro the shell of `tab` runs in, a tab's or the shell panel's: from its profile, else the default one,
+    /// which is None when WSL won't say. None for a shell of any other profile, or an unknown one. Never a shell's mark
+    /// (#432).
     pub fn wsl_distro_of_tab(&self, tab: &str) -> Option<String> {
-        self.wsl_tab(tab).flatten()
-    }
-    /// None for a tab of any other profile, or an unknown tab. For a WSL tab, its distro from the profile, else the
-    /// default one (`wsl_distro_of_tab`), which is None when WSL won't say. Never a shell's mark (#432).
-    pub(crate) fn wsl_tab(&self, tab: &str) -> Option<Option<String>> {
-        let profile = self.wsl_profile(tab)?;
-        Some(self.wsl_distro_of(&profile))
+        let registry = self.registry();
+        // What a harness in the panel's shell reports goes with that shell to its tab, so it is read by that harness's
+        // version, which is the distro's and not the one on Windows, if there is one. The panel is asked first: its shell
+        // may become a tab between the two, and a tab's never becomes the panel's.
+        let profile_id = registry
+            .profile_of_panel(tab)
+            .or_else(|| registry.profile_of_tab(tab))?;
+        self.wsl_distro_of(&self.wsl_profile_named(&profile_id)?)
     }
     /// The tab's profile when it is a WSL one, else None. Asks nothing of WSL.
     pub(crate) fn wsl_profile(&self, tab: &str) -> Option<Profile> {
-        let profile_id = self.registry().profile_of_tab(tab)?;
+        self.wsl_profile_named(&self.registry().profile_of_tab(tab)?)
+    }
+    fn wsl_profile_named(&self, profile_id: &str) -> Option<Profile> {
         self.profiles_snapshot()
             .profiles
             .into_iter()

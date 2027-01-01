@@ -885,6 +885,7 @@ async fn a_recognised_harness_started_from_the_launcher_raises_a_stop_when_it_ex
             window_focused: false,
             visible_tabs: vec![],
             main_tab: None,
+            selected_tab: None,
         });
         let got: std::sync::Arc<std::sync::Mutex<Vec<NotifyRequest>>> = Default::default();
         let sink: NotifySink = {

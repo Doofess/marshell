@@ -13,7 +13,7 @@ describe("NotificationsStep", () => {
     const h = renderToStaticMarkup(<NotificationsStep permission="denied" os="windows" />);
     expect(h).toContain("Windows is blocking notifications for StackADE");
     expect(h).toContain("Settings");
-    expect(h).toContain("the badge and the lane still work");
+    expect(h).toContain("the badge and the sidebar still work");
   });
   it("is quiet once allowed and says banners never raise the window", () => {
     const h = renderToStaticMarkup(<NotificationsStep permission="granted" os="windows" />);

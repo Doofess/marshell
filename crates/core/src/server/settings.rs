@@ -93,6 +93,8 @@ pub async fn put(
         let limits_changed = current.history_limit_gb != to_save.history_limit_gb
             || current.history_limit_days != to_save.history_limit_days;
         *current = to_save.clone();
+        // Under the settings lock, so of two saves at once the registry keeps the later one's.
+        state.registry().live_status_off(&to_save.status_off);
         if let Some(importer) = state.0.importer.get() {
             importer.set_on(import);
         }
@@ -241,6 +243,49 @@ mod tests {
         assert_eq!(saved.appearance.theme, AppTheme::Dark);
         assert_eq!(saved.default_folder.as_deref(), Some(dir.as_str()));
         assert!(!gone.exists());
+    }
+
+    /// #795: what a harness reports in its output shows nothing while its live status is switched off, from the save on
+    /// and after a start of StackADE too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_live_status_switch_reaches_what_a_harness_reports_in_its_output() {
+        let home = tempfile::tempdir().unwrap();
+        let start = || AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+        let waits = |st: &AppState| {
+            let tab = crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "test".into(),
+                agent: Some("codex".into()),
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            };
+            let generation = st.registry().reserve("a", tab);
+            let report = crate::pty::StatusReport {
+                state: crate::pty::ReportedState::Blocked,
+                kind: None,
+                id: None,
+                app: Some("codex".into()),
+            };
+            st.registry().status_reported("a", generation, report);
+        };
+        let shows = |st: &AppState| st.registry().row("a").unwrap().attention.is_some();
+        let off = Settings {
+            status_off: vec!["codex".into()],
+            ..Settings::default()
+        };
+
+        let st = start();
+        waits(&st);
+        assert!(shows(&st));
+        let _ = put(State(st.clone()), Json(off)).await.unwrap();
+        assert!(!shows(&st), "switched off");
+        let again = start();
+        waits(&again);
+        assert!(!shows(&again), "off since the last run");
+        let _ = put(State(again.clone()), Json(Settings::default())).await.unwrap();
+        assert!(shows(&again), "switched on");
     }
 
     /// A window loaded before #710 still sends `contrast_protection` with a save. The save is taken, and the field

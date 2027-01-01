@@ -166,6 +166,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["a".into()],
             main_tab: Some("a".into()),
+            selected_tab: None,
         };
         let finish = |since: u64| {
             reg.update_live("a", |_| Some(status(LiveState::Working, since)));
@@ -203,6 +204,7 @@ mod tests {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         };
         reg.mark("s", Mark::Executed, &away);
         assert!(reg.mark_hook_agent("s", "claude", Some("x")));

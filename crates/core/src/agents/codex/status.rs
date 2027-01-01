@@ -99,6 +99,26 @@ fn tool_detail(body: &Value) -> Option<String> {
     Some(first_line(text, DETAIL_MAX))
 }
 
+/// Whether hook event `body` says that Codex CLI queues a question beside the turn that goes on: the start of the call that
+/// asks it, whose result comes at once and says nothing of an answer. Recorded from 0.180.0. Its other question,
+/// `request_user_input`, holds the turn, and the same event of that one comes also where no question is shown: its wait is
+/// the one Codex CLI reports in its output, and no hook's. A subagent's isn't recorded, so it says nothing.
+pub fn queues_question(body: &Value) -> bool {
+    body["hook_event_name"] == "PreToolUse"
+        && body["tool_name"] == "request_user_input_async"
+        && body.get("agent_id").is_none()
+}
+
+/// What a row says of the permission wait that Codex CLI reports in its output under `id`: the two questions it may start
+/// with, before any hook runs, as 0.180.0 names them (`docs/research/2026-12-31-codex-waits.md`). None for any other.
+pub fn startup_words(id: &str) -> Option<&'static str> {
+    match id {
+        "startup/trust" => Some("Asks to Trust This Folder"),
+        "startup/hooks" => Some("Hooks Need Review"),
+        _ => None,
+    }
+}
+
 /// The status after one hook event. None for an event that says nothing about status. Any event can
 /// be the first (`SessionStart` comes with the first prompt), so `prev` may be None for all of them.
 pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Option<LiveStatus> {

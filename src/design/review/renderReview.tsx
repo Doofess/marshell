@@ -47,7 +47,7 @@ const BATCHES: Record<UpTo, Array<[StoryModule, string]>> = {
   "1": BATCH_1,
   "2a": BATCH_2A,
   "2b": [
-    [Lane, "The lane has no header: with nothing waiting, nothing sits above the list. The oldest waiting request is the target and shows as a full card; the rest are 36 px one-liners; it never takes more than 40% of the sidebar."],
+    [Lane, "The lane has no header and draws held requests alone: with none, nothing sits above the list, and a terminal that asks in its own terminal is said by its row. The oldest held request is the target and shows as a full card; the rest are 36 px one-liners; it never takes more than 40% of the sidebar."],
     [Icon, "The app icon, and where it lives: the first thing in the window's top bar, where it opens the app menu."],
     [PromptBar, "The prompt line is a flat command line docked under the terminal, not a floating card. It takes that terminal's colour, is off while the terminal waits on you or has ended, and never changes height: notices sit in the line, so the terminals above do not resize when a terminal starts working. The strip of status data (model, context, plan limits, cost, MCP and more) lives in a thin status bar at the foot of the window, for the focused terminal."],
     [ManualCli, "Terminals are not only AI agents. A plain terminal (a shell, a dev tool, a remote or cloud tool) shows its profile's shell's mark, whatever program is in front, but it runs no harness: no thinking motion, no context ring, no model, no prompt line of ours."],

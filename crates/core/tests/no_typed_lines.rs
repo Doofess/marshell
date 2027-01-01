@@ -18,10 +18,17 @@ use tower::ServiceExt;
 /// A function that takes any bytes and writes them (`type_in`, `Trusted::input`) is here with each of its callers.
 /// A new writer behind a route the window asks for also belongs in `FILL` in `src/lib/api/fills.ts`: its text overtakes the keys
 /// that wait in the window for the tab's connection, and one of them can be an Enter (#754).
-const WRITERS: [(&str, &str); 15] = [
+const WRITERS: [(&str, &str); 16] = [
     // The core's own answer to a program that asks where the cursor is. It takes only a `dsr::Answer`, which holds two numbers and
     // makes the fixed reply of them, with no line break. So its callers aren't here.
     ("core/src/pty/session.rs", "let _ = self.input.send(answer.bytes());"),
+    // The core's own answer to a program that asks whether its terminal reads status reports (OSC 7501, #795; the owner's word of
+    // 2026-12-31). Always the same bytes, a constant with no line break and nothing of the program's, and never to a shell that says
+    // it is at its prompt.
+    (
+        "core/src/pty/session.rs",
+        "let _ = self.input.send(status::ANSWER.to_vec());",
+    ),
     // `paste_unless_asking`, and its two callers: a picture's or a file's reference and the person's comment, and the paths
     // of dropped files. Control characters are refused, and there is no Enter.
     (
@@ -81,7 +88,7 @@ const WRITERS: [(&str, &str); 15] = [
         "core/src/server/sessions.rs",
         "session.write_input(req.text.into_bytes());",
     ),
-    // The one send all of them but the first go through.
+    // The one send all of them but the first two go through.
     ("core/src/pty/session.rs", "let _ = self.input.send(bytes);"),
 ];
 

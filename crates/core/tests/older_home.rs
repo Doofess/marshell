@@ -276,6 +276,7 @@ fn a_home_an_older_version_left_loses_the_doctors_data_and_all_else_works() {
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     core.state.registry().mark(&tab, Mark::Executed, &away);
     let prompt =

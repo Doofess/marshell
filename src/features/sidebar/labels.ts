@@ -59,11 +59,20 @@ export function withTwins<T extends { name: string; projectKey: string; twin?: T
 /** A terminal named away from its row for a screen reader: `terminalLabel` and, for a repeated name, its place: "billing · pwsh, 2 of 3". Never drawn. */
 export const spokenLabel = (r: { project?: string; name: string; twin?: Twin }): string => terminalLabel(r) + (r.twin ? `, ${r.twin.index} of ${r.twin.of}` : "");
 
-/** The words for a row's status, or "" for a row with none (a recognised harness's): nothing is announced then. */
-export const statusLabel = (status: RowStatus): string => (status === "none" ? "" : GLYPHS[status].label);
+/** A wait that is neither a question nor a permission: a shell command's end (#801), or a sign-in. */
+export const plainWait = (r: { commandEnded?: boolean; signIn?: boolean }): boolean => r.commandEnded === true || r.signIn === true;
+
+/**
+ * The words for a row's status, or "" for a row with none (a recognised harness's): nothing is announced then. A plain wait
+ * (`plainWait`) is "Needs you" alone.
+ */
+export const statusLabel = (status: RowStatus, plain = false): string => (status === "none" ? "" : plain ? "Needs you" : GLYPHS[status].label);
 
 /** The name of a row's mark with its status after a comma ("Claude, Idle"), or the name alone when the row has none. */
-export const nameAndStatus = (name: string, status: RowStatus): string => (status === "none" ? name : `${name}, ${statusLabel(status)}`);
+export const nameAndStatus = (name: string, status: RowStatus, plain?: boolean): string => (status === "none" ? name : `${name}, ${statusLabel(status, plain)}`);
+
+/** The glyph a list draws for a row: its status's, and for a command's end the still check, since a "?" would say it asked (#801). */
+export const drawnStatus = <S extends RowStatus>(status: S, commandEnded?: boolean): S | "done-seen" => (commandEnded ? "done-seen" : status);
 
 /**
  * The status a terminal's name says: a plain shell at its prompt says nothing about idleness (#495, #539). A tool's mark
@@ -93,7 +102,9 @@ const projectAndBranch = (r: RowModel) => {
  * they see); what only the glyphs say (the agent, the state, the mode, muted, the context level) follows.
  */
 export function rowLabel(r: RowModel, density: Density = "comfortable"): string {
-  const time = r.waitingMs ?? (r.status === "done-unseen" || r.status === "done-seen" || r.status === "ended" ? r.ageMs : undefined);
+  const time = r.status === "done-unseen" || r.status === "done-seen" || r.status === "ended" ? r.ageMs : undefined;
+  // A waiting row draws no wait time (#801), so it is said after the drawn text, with the status it belongs to.
+  const waited = r.waitingMs === undefined ? "" : `, ${formatAge(r.waitingMs)}`;
   // A comfortable row draws the subagent count after the phrase; an expanded one draws it on its meta line.
   const count = density !== "expanded" && r.subagents !== undefined ? subagentsText(r.subagents) : "";
   const drawn = [plain(r.phrase), count].filter(Boolean).join(" \u00b7 ") + (r.muted ? " \u00b7 muted" : "");
@@ -113,7 +124,7 @@ export function rowLabel(r: RowModel, density: Density = "comfortable"): string 
   const place = r.twin ? `, ${r.twin.index} of ${r.twin.of}` : "";
   // "unread" is said where the dot is drawn, right after the name, whatever the glyph says. The glyph's own label stays "Done".
   const unread = r.unread ? ", unread" : "";
-  const parts = [`${r.name}${place}${unread}, ${seen.filter(Boolean).join(" ").replace(/\.$/, "")}.`, `${nameAndStatus(agentAndModel(r), namedStatus(r))}.`];
+  const parts = [`${r.name}${place}${unread}, ${seen.filter(Boolean).join(" ").replace(/\.$/, "")}.`, `${nameAndStatus(agentAndModel(r), namedStatus(r), plainWait(r))}${waited}.`];
   if (r.elevated) parts.push("Administrator.");
   if (caution) parts.push(`${caution}.`);
   if (r.muted) parts.push("Muted.");

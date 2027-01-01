@@ -210,7 +210,9 @@ async fn a_wsl_tab_names_it_after_the_persons_own_wslenv() {
             .with_running_distros(Vec::new);
         let app = router(state.clone());
         let tab = started(&app, "/v1/sessions", json!({})).await;
-        assert_eq!(printed(&state, &tab, "WSLENV").await, wslenv);
+        // Antigravity's switch follows (`program_status.rs`).
+        let reports = "AGY_CLI_OSC7501/u:AGY_CLI_OSC7501_MESSAGES/u";
+        assert_eq!(printed(&state, &tab, "WSLENV").await, format!("{wslenv}:{reports}"));
         assert_eq!(value(&state, &tab).await, want, "{wslenv}");
         stop(&state, &tab);
     }

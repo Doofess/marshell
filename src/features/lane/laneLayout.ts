@@ -1,8 +1,10 @@
 import type { ApprovalRequest } from "../approval/types";
 
-/** docs/PLAN.md "Layout": no header; the targeted card expands (up to 256 px, the measured height of the real card), the others are 36 px one-liners; at most 40% of the sidebar, in whole rows (it never scrolls). */
+/** docs/PLAN.md "Layout": no header; the targeted card expands (up to 256 px, the measured height of the real card), the other held requests are 36 px one-liners; at most 40% of the sidebar, in whole rows (it never scrolls). */
 export const LANE = { expanded: 256, collapsed: 36, maxShare: 0.4 } as const;
 
+/** What the lane draws: held requests. A terminal that asks in its own terminal is said by its row alone (#802). */
+export const held = (items: ApprovalRequest[]): ApprovalRequest[] => items.filter((r) => !r.terminalOnly);
 export const pending = (items: ApprovalRequest[]): ApprovalRequest[] => items.filter((r) => r.state.phase === "pending");
 export const pendingSessionCount = (items: ApprovalRequest[]): number => new Set(pending(items).map((r) => r.tab)).size;
 
@@ -47,21 +49,19 @@ export type LaneLayout = {
 
 /**
  * The lane never scrolls. It shows whole rows up to 40% of the sidebar and leaves the rest to its row and Ctrl+Shift+N.
- * When even one card would not fit in 40%, it shows one-liners only. `card` is whether a card can be targeted at all
- * (`nextWaiting`): when every waiting session asks in its own terminal, no room is kept for one.
+ * When even one card would not fit in 40%, it shows one-liners only.
  */
-export function laneLayout(count: number, sidebarHeight: number, card = true): LaneLayout {
+export function laneLayout(count: number, sidebarHeight: number): LaneLayout {
   const n = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
   if (n === 0) return { height: 0, clipped: false, hiddenCount: 0, expanded: false, visible: 0 };
   const max = Number.isFinite(sidebarHeight) && sidebarHeight > 0 ? Math.floor(sidebarHeight * LANE.maxShare) : 0;
   const natural = LANE.expanded + (n - 1) * LANE.collapsed;
-  if (card && natural <= max) return { height: natural, clipped: false, hiddenCount: 0, expanded: true, visible: n };
-  if (card && max >= LANE.expanded) {
+  if (natural <= max) return { height: natural, clipped: false, hiddenCount: 0, expanded: true, visible: n };
+  if (max >= LANE.expanded) {
     const fits = Math.floor((max - LANE.expanded) / LANE.collapsed);
     const visible = 1 + fits;
     return { height: LANE.expanded + fits * LANE.collapsed, clipped: true, hiddenCount: n - visible, expanded: true, visible };
   }
   const visible = Math.min(n, Math.max(0, Math.floor(max / LANE.collapsed)));
-  // With no card to show, one-liners are the natural layout, so it is clipped only when a row is left out.
-  return { height: visible * LANE.collapsed, clipped: card || visible < n, hiddenCount: n - visible, expanded: false, visible };
+  return { height: visible * LANE.collapsed, clipped: true, hiddenCount: n - visible, expanded: false, visible };
 }

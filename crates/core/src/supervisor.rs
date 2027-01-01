@@ -349,6 +349,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
             main_tab: None,
+            selected_tab: None,
         };
         state.report_view(view.clone());
         assert!(!state.effective_view().window_focused);
@@ -370,6 +371,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
             main_tab: None,
+            selected_tab: None,
         };
         state.report_view(view.clone());
         let behind = state.effective_view();
@@ -405,6 +407,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
             main_tab: Some("t1".into()),
+            selected_tab: None,
         });
         let finish = |since_ms: u64| {
             let live = |state, since_ms| LiveStatus {
@@ -491,6 +494,7 @@ mod tests {
                 window_focused: true,
                 visible_tabs: vec!["t1".into()],
                 main_tab: None,
+                selected_tab: None,
             });
             state.view()
         };

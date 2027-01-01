@@ -23,9 +23,11 @@ impl Entry {
         self.resumes(agent, session_id, watched);
         // Before the take-over, as for a start: it forgets the last ended session, which the replaced one then is.
         self.session_starts(agent, session_id, watched);
+        self.message_may_take_back(session_id);
         let ended = self.conversation_starts(agent, session_id, Start::Conversation, watched);
         let changed = self.harness_runs(agent, session_id, dir, watched);
         self.turn(agent, session_id, true);
+        self.note_message(agent, session_id, dir, watched);
         changed | ended | unmarked
     }
 }
@@ -123,6 +125,7 @@ mod tests {
                 window_focused: false,
                 visible_tabs: Vec::new(),
                 main_tab: None,
+                selected_tab: None,
             };
             self.reg.mark("a", mark, &view);
         }

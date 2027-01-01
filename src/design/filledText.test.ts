@@ -87,14 +87,18 @@ function paint(value: string, env: Env, look: Look): Paint {
     if (fallback) return paint(fallback, env, look);
     throw new Error(`nothing sets ${name}`);
   }
-  const mix = /^color-mix\(in oklch, (var\(.+?\)) (\d+)%, (transparent|var\(.+\))\)$/.exec(v);
+  const mix = /^color-mix\(in (oklch|srgb), (var\(.+?\)) (\d+%|var\(--[\w-]+\)), (transparent|var\(.+\))\)$/.exec(v);
   if (mix) {
-    const [, a, share, b] = mix;
+    const [, space, a, share, b] = mix;
     const first = paint(a!, env, look).color;
-    const s = Number(share) / 100;
+    // A share may be a token of its own (the faint end of a waiting row's pulse).
+    const s = Number((look.washes[share!.slice(4, -1)] ?? share!).replace("%", "")) / 100;
     if (b === "transparent") return { color: first, alpha: s };
     // The second colour may be a wash itself: the browser mixes premultiplied, so its alpha weighs it.
     const second = paint(b!, env, look);
+    // In sRGB over an opaque colour, the mix is channel for channel what laying the first at that share over it paints.
+    if (space === "srgb" && second.alpha === 1) return { color: overlay(first, second.color, s), alpha: 1 };
+    if (space === "srgb") throw new Error(`cannot read ${value}`);
     const alpha = s + (1 - s) * second.alpha;
     return { color: mixed(first, second.color, s / alpha), alpha };
   }
@@ -269,16 +273,49 @@ for (const [state, wash] of Object.entries(rowStates)) {
     from: [row(".session-row", ...(selected ? ['.session-row[aria-selected="true"]'] : []))],
     text: { "whole row": row(".session-row[data-ended]") },
   });
+  const end = (prop: string): Ref => ({ file: "features/sidebar/SessionRow.css", at: [".session-row"], prop });
   for (const [signal, set] of Object.entries(signals))
-    place({
-      name: `a blocked sidebar row tinted by ${signal}, ${state}`,
-      under: ["--bg-frame", row(".session-row[data-blocked]"), ...wash],
+    // A calling row pulses (#801) between the blocked tint and a fainter one: the steady fill and both ends are measured.
+    for (const [at, fill] of [
+      ["", row(".session-row[data-blocked]")],
+      [" at the faint end of its pulse", end("--pulse-low")],
+      [" at the top of its pulse", end("--pulse-high")],
+    ] as const) {
       // In the sheet's order: the blocked rule comes after the selected one.
-      from: [row(".session-row", ...(selected ? ['.session-row[aria-selected="true"]'] : []), ".session-row[data-blocked]")],
-      env: set,
-      text: { ...rowText, reason: row(".session-row[data-blocked] .session-row__phrase") },
-    });
+      const from = (rule: string) => [row(".session-row", ...(selected ? ['.session-row[aria-selected="true"]'] : []), rule)];
+      place({
+        name: `a blocked sidebar row tinted by ${signal}, ${state}${at}`,
+        under: ["--bg-frame", fill, ...wash],
+        from: from(".session-row[data-blocked]"),
+        env: set,
+        text: { ...rowText, reason: row(".session-row[data-blocked] .session-row__phrase") },
+      });
+      // A Done nobody has seen takes the same fill, and its words keep their colour.
+      place({
+        name: `an unread Done row tinted by ${signal}, ${state}${at}`,
+        under: ["--bg-frame", fill, ...wash],
+        from: from(".session-row[data-calls]"),
+        env: set,
+        text: { ...rowText, phrase: row(".session-row__phrase"), model: row(".session-row__model") },
+      });
+    }
 }
+
+// An unread Done's check now lies on its row's tint (#801), a glyph beside its word: 3:1 on every signal and fill of a row at
+// rest. Under the pointer or selected, the tint takes some vendors' colours below it (claude in light: 2.99 and 2.84), where an
+// error row's glyph already is; the check's colour is #809's.
+describe("an unread Done's check on its tinted row", () => {
+  for (const look of LOOKS)
+    it(`is at least 3:1 at rest (${look.name})`, () => {
+      const low: string[] = [];
+      for (const p of places.filter((p) => p.name.startsWith("an unread Done row") && p.name.includes(", at rest"))) {
+        const check = paint("var(--agent-signal, var(--ok))", env(p), look).color;
+        const ratio = contrast(check, background(p, look));
+        if (ratio < 3) low.push(`${p.name}: ${ratio.toFixed(2)}`);
+      }
+      expect(low).toEqual([]);
+    });
+});
 
 // ---------------------------------------------------------------- History, Settings, dialogs
 const history = sheet("features/history/History.css");

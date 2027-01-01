@@ -1600,6 +1600,7 @@ fn prompts_heard(marks: &[Mark]) -> Vec<u32> {
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     let mut frames = reg.subscribe();
     frames.borrow_and_update();

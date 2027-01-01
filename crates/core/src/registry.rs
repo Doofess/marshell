@@ -2,14 +2,21 @@
 //! The UI never invents any of these; it reads them from `snapshot()` or
 //! follows `subscribe()`.
 
+mod command_end;
 mod conversations;
+mod joined;
+mod plan;
+mod program_status;
 mod question;
+mod reported_end;
 mod ssh;
 mod turns;
 mod unannounced;
 mod unreadable;
 
 pub(crate) use conversations::KEPT as CONVERSATIONS_KEPT;
+pub use joined::ReportedWaits;
+pub(crate) use program_status::now_ms;
 pub use question::Typed;
 pub use ssh::SshWatch;
 
@@ -262,6 +269,9 @@ pub enum Start {
     Process,
     /// An earlier conversation runs again under its own id (Claude Code's `--resume` and `-c`, Codex's `resume`).
     Resumed,
+    /// The conversation goes on in the process it runs in, after a compaction, which Claude Code and Codex also make by
+    /// themselves: read as `Conversation`, but that it drops nothing the harness reported.
+    Compacted,
 }
 
 /// What a CLI's status fold made of one report, for `update_live_turn`.
@@ -298,6 +308,12 @@ pub enum ResumeRefusal {
 
 pub struct Entry {
     pub info: SessionInfo,
+    /// The live status as the harness's hooks and the person's keys leave it, which the next event folds from. The row's own,
+    /// `info.live`, is this with what the harness reports in its output (`registry::joined`), and only `show_status` writes
+    /// it. The guard on StackADE's own typing reads this one (`awaits_answer`). Not serialized.
+    hooked: Option<LiveStatus>,
+    /// What joins the hooks' status and the reports in the output (`registry::joined`). Not serialized.
+    joined: joined::Joined,
     /// How to reopen this session.
     pub spec: Relaunch,
     /// Which spawn of this tab is current (`pty::next_generation`). A process reports its exit with the generation it
@@ -312,6 +328,9 @@ pub struct Entry {
     /// reads Done. Cleared by the next hook event, a process change or the end of a subagent wait.
     /// Not serialized.
     pending_done: Option<LiveStatus>,
+    /// When the last held Done began that something took off the row before it showed (`registry::reported_end`): the
+    /// notifier tells it by this. A new process keeps it. Not serialized.
+    passed_done: Option<u64>,
     /// A `SessionStart`, or any later main-agent hook event but `SessionEnd`, has landed for the current process (a
     /// new process clears it). Claude Code runs its hooks only after its folder-trust dialog is answered. Not
     /// serialized.
@@ -338,9 +357,14 @@ pub struct Entry {
     /// The row's attention is an agent's own prompt that its status line reported (`agent_prompt`). Looking at the
     /// tab does not clear it. Not serialized.
     agent_prompt: bool,
+    /// When a call last came (`note_attention`), which the row's attention, by its first one's time, doesn't say. For the
+    /// notifier (`ReportedWaits::called`). Not serialized.
+    called_ms: Option<u64>,
     /// The permission requests StackADE passed on, each until its question is over, and what was typed since
     /// (`registry::question`). The harness leaving and a new process take them all. Not serialized.
     asked: question::Questions,
+    /// What the harness in the tab reported in its output (`registry::program_status`). Not serialized.
+    reports: program_status::Reports,
     /// Ports the last port poll saw listening that are not chips yet: a port becomes a chip on its second poll in a row.
     /// Not serialized.
     listen_pending: Vec<u16>,
@@ -427,6 +451,9 @@ pub struct Entry {
     /// The background the tab's last shell started with (`set_background`, #344). Saved with the tab as
     /// `terminal_background`.
     background: Option<String>,
+    /// The command that runs in the tab's shell, for the row to say that it ended (`registry::command_end`). A new process
+    /// clears it. Not serialized.
+    command_end: command_end::CommandEnd,
 }
 
 /// What a Resume click found of a directory or a conversation file of a tab that the Resume bar can't read (a WSL
@@ -463,6 +490,10 @@ struct HarnessSession {
     dir: Option<String>,
     /// A turn of it has started and not ended (`HarnessReport::Turn`), by its own events.
     in_turn: bool,
+    /// That turn was cut short, by the harness's report alone (`registry::reported_end`).
+    cut: Option<reported_end::Cut>,
+    /// The session the row followed until such a report gave it to this one, and when that was.
+    took_from: Option<(String, Instant)>,
 }
 
 /// Why a hook of a session was refused as behind the shell (`Entry::behind_sessions`, `Entry::hook_behind`).
@@ -540,11 +571,14 @@ impl Entry {
                 turns: Default::default(),
                 generation: Some(generation),
             },
+            hooked: None,
+            joined: Default::default(),
             spec: relaunch,
             generation,
             running: Default::default(),
             waiting: false,
             pending_done: None,
+            passed_done: None,
             session_started: false,
             stuck: StuckTracker::default(),
             last_input: None,
@@ -554,7 +588,9 @@ impl Entry {
             harness_exited: false,
             reopened: false,
             agent_prompt: false,
+            called_ms: None,
             asked: Default::default(),
+            reports: Default::default(),
             listen_pending: Vec::new(),
             foreground_from_hooks: false,
             hook_mark_watched: false,
@@ -578,6 +614,7 @@ impl Entry {
             ssh: Default::default(),
             click_found: Default::default(),
             background: None,
+            command_end: Default::default(),
         };
         entry.follow_shell(&current);
         entry.follow_harness();
@@ -654,11 +691,19 @@ impl Entry {
         let mut changed = false;
         if self.info.harness != harness {
             // What the harness that leaves reported goes with it, by whatever path it leaves.
-            if self.info.harness.is_some() {
+            let left = self.info.harness.is_some();
+            if left {
                 self.drop_harness_status();
             }
             self.info.harness = harness;
+            if self.info.harness.is_some() {
+                self.command_end.harness_runs();
+            }
             changed = true;
+            if left {
+                self.reporter_left();
+            }
+            self.show_status();
             // A shell row no longer running a harness keeps no output activity.
             self.drop_activity_without_agent();
             // A recognised harness in front gets no "needs you" (`note_attention`): attention from before it came takes
@@ -761,6 +806,8 @@ impl Entry {
                     .and_then(|h| h.id.clone())
                     .or_else(|| HarnessSession::named(session_id)),
                 in_turn: held.as_ref().is_some_and(|h| h.in_turn),
+                cut: None,
+                took_from: None,
                 dir: dir.map(str::to_string).or_else(|| held.and_then(|h| h.dir)),
             });
         }
@@ -778,6 +825,8 @@ impl Entry {
                     id: None,
                     dir: None,
                     in_turn: false,
+                    cut: None,
+                    took_from: None,
                 },
             };
             if let Some(dir) = dir {
@@ -964,17 +1013,31 @@ impl Entry {
             return false;
         };
         let old = followed.id.clone();
-        self.harness_ended(agent, old.as_deref()).1
+        // Only a running turn queues a question, so one that stands says that the row may have missed the turn's start (it
+        // was the Sidebar Shell then, or the watcher read the harness later), and `session_id` may be what a tool of that
+        // turn runs. Nor is it known to be: after a turn that failed it is `/new`, whose waits are the row's. So the row
+        // follows it all the same, and the question is put aside, not ended with the followed session (#797).
+        let queued = self.asked.take_aside();
+        let had_status = self.hooked.is_some();
+        let changed = self.harness_ended(agent, old.as_deref()).1;
+        match queued {
+            Some(queued) => self.still_queued(queued, had_status) | changed,
+            None => changed,
+        }
     }
 
     /// A turn of `agent`'s session `session_id` started (`starts`) or ended: the followed session's own, or one of a
     /// session whose id the reports don't name, marks it in a turn or between turns. A session below it changes nothing.
+    /// A model call that is still on its way from a turn that was cut short leaves that as it is: the next message does not.
     fn turn(&mut self, agent: &str, session_id: Option<&str>, starts: bool) {
-        if let Some(followed) = self.harness_session.as_mut()
-            && followed.agent == agent
-            && (session_id.is_none() || followed.id.is_none() || followed.id.as_deref() == session_id)
-        {
+        let Some(followed) = self.harness_session.as_mut().filter(|f| f.agent == agent) else {
+            return;
+        };
+        if session_id.is_none() || followed.id.is_none() || followed.id.as_deref() == session_id {
             followed.in_turn = starts;
+            followed.cut.take_if(|_| !starts);
+        } else if let Some(cut) = followed.cut.as_mut().filter(|_| !starts) {
+            cut.forget(session_id);
         }
     }
 
@@ -1005,6 +1068,9 @@ impl Entry {
         // watcher last read its chain, never over the program the row shows (the chain's deepest, which the harness's
         // tool children change) nor one taken from the typed line.
         self.hook_mark_over = self.started.clone();
+        // Also for Antigravity's status line on its first screens, whose question is reported by then: a printed file's wait
+        // looks the same, and only the watcher's own reading, which returned above, tells the two apart (#799).
+        self.reported_before_a_hook();
         self.foreground_from_hooks = true;
         self.hook_mark_watched = watched;
         if self.info.foreground == foreground {
@@ -1069,6 +1135,8 @@ impl Entry {
         if self.displacing_session.as_ref().is_some_and(|s| s.agent == agent) {
             self.displacing_session = None;
         }
+        let had_status = self.hooked.is_some();
+        let anothers = self.asked.take_anothers(agent, session_id);
         let cleared = self.foreground_from_hooks
             && self.info.foreground.as_ref().and_then(|f| f.agent.as_deref()) == Some(agent)
             && self.drop_hook_agent();
@@ -1089,6 +1157,9 @@ impl Entry {
         if self.harness_session.as_ref().is_some_and(|s| s.agent == agent) {
             self.harness_session = None;
             changed |= self.follow_dir();
+        }
+        if let Some(queued) = anothers {
+            changed |= self.still_queued(queued, had_status);
         }
         (cleared, changed)
     }
@@ -1136,8 +1207,7 @@ impl Entry {
             && self.waiting
             && self.running.is_empty()
             && self
-                .info
-                .live
+                .hooked
                 .as_ref()
                 .is_some_and(|live| live.state == LiveState::Working)
     }
@@ -1147,6 +1217,8 @@ impl Entry {
     fn clear_live(&mut self) {
         self.unreadable = None;
         self.clear_agent_status();
+        self.forget_command();
+        self.drop_reports();
         self.info.ports.clear();
         self.listen_pending.clear();
     }
@@ -1159,10 +1231,13 @@ impl Entry {
 
     /// Forgets what a harness reported, when it leaves the tab: its live status, its attention, its stuck verdict, its
     /// output activity, its note, its subagents and a held Done, that its session started (`session_started`), and the
-    /// reports it took on a row it reopened (`reopened`).
+    /// reports it took on a row it reopened (`reopened`). What it says in its output stands until its process goes
+    /// (`registry::program_status`): a session's end (`/clear`) is not that.
     fn drop_harness_status(&mut self) {
         self.reopened = false;
-        self.info.live = None;
+        self.drop_held();
+        self.hooked = None;
+        self.joined = Default::default();
         self.asked = Default::default();
         self.drop_attention();
         self.info.stuck = None;
@@ -1172,8 +1247,8 @@ impl Entry {
         self.info.status_note = None;
         self.running.clear();
         self.waiting = false;
-        self.pending_done = None;
         self.session_started = false;
+        self.show_status();
     }
 
     /// Whether a harness's report (a hook's fold) may land on the row: not on one whose launched harness has returned to
@@ -1225,7 +1300,9 @@ impl Entry {
             .ok()
             .map(|d| d.as_millis() as u64);
         self.last_input_ms = now_ms;
-        let answered = self.answered_by(typed, now_ms.unwrap_or(0));
+        // By what the row shows, before the key answers anything there.
+        let dismissed = typed == Typed::Esc && self.plan_dismissed();
+        let answered = self.answered_by(typed, now_ms.unwrap_or(0)) | dismissed;
         // A step only moves in the harness's own prompt: dropped here, it would no longer keep StackADE from typing into it,
         // and the next status line would raise it anew.
         if typed == Typed::Step && self.agent_prompt {
@@ -1235,38 +1312,45 @@ impl Entry {
     }
 
     /// Takes the row's attention, whoever raised it, and the claim an agent prompt had on it. True when there was some.
+    /// A wait the harness reports itself stays: only its own word ends it (`show_status`).
     fn drop_attention(&mut self) -> bool {
         self.agent_prompt = false;
-        self.info.attention.take().is_some()
+        self.call_dropped();
+        self.info.attention.take_if(|a| a.asked_for.is_none()).is_some()
     }
 
     /// Sets attention, or keeps the one already set: a flood of bells is one attention, from its first
-    /// signal. A later message fills in a missing one. True when the row changed.
+    /// signal. A later message fills in a missing one. True when the row changed: a later call alone is none, so a flood
+    /// broadcasts nothing, and the notifier reads its time on its next tick (`called_ms`).
     ///
     /// Never on a row that runs a recognised harness: it gets no "needs you" (AGENTS.md, Working rules), and its row and
     /// the tray show none, so the notifier, which reads only this, must not raise one either. Every writer of
-    /// attention comes through here: a terminal program's signal (`mark`) and an agent's own prompt (`agent_prompt`).
+    /// attention comes through here, a terminal program's signal (`mark`) and an agent's own prompt (`agent_prompt`), but
+    /// a supported harness's own report (`show_status`), beside which a bell says nothing, and a command's end
+    /// (`tell_end`), whose place a call takes.
     fn note_attention(&mut self, message: Option<String>) -> bool {
         if self.runs_recognised() {
             return false;
         }
+        let since_ms = now_ms();
+        self.called_ms = Some(since_ms);
+        let end_over = self.end_over();
         match &mut self.info.attention {
             Some(attention) => {
                 if attention.message.is_none() && message.is_some() {
                     attention.message = message;
                     true
                 } else {
-                    false
+                    end_over
                 }
             }
             None => {
-                let since_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64);
                 self.info.attention = Some(Attention {
                     message,
                     since_ms,
                     limited: false,
+                    asked_for: None,
+                    ended: false,
                 });
                 true
             }
@@ -1281,9 +1365,17 @@ impl Entry {
         if !pending {
             return self.agent_prompt && self.drop_attention();
         }
+        if self.agent_prompt {
+            return false;
+        }
+        // One prompt, told twice: the row says it as the harness reports it, or that it is over (`registry::joined`). It
+        // still keeps StackADE from typing until the status line says no more of it.
+        if !self.runs_recognised() && (self.reports_a_wait() || self.prompt_told_late()) {
+            self.agent_prompt = true;
+            return false;
+        }
         let needs_permission = self
-            .info
-            .live
+            .hooked
             .as_ref()
             .is_some_and(|live| live.state == LiveState::NeedsPermission);
         if needs_permission
@@ -1306,32 +1398,47 @@ impl Entry {
             return false;
         }
         let Some(Fold { live, failed_turn }) = f(self) else {
-            return false;
+            // Its event may still say that a plan waits no more (`note_plan`).
+            return self.show_status();
         };
-        if self.info.live.as_ref() == Some(&live) {
-            return false;
+        let changed = self.hooked.as_ref() != Some(&live);
+        if changed {
+            self.hooked = Some(live);
+            self.info.activity = None;
+            if !(still_asks && self.agent_prompt) {
+                self.drop_attention();
+            }
         }
-        let prev = turns::key(self.info.live.as_ref());
-        self.info.live = Some(live);
-        self.count_turn(prev, failed_turn, view);
-        self.clear_stuck_outside_working();
-        self.info.activity = None;
-        if !(still_asks && self.agent_prompt) {
-            self.drop_attention();
-        }
-        true
+        // Also with the hooks' status as it was: what is under an open question may have changed.
+        self.show_and_count(failed_turn, view) | changed
     }
 
-    /// The one counting point: every writer of a finished turn's status calls this after it set `info.live`, with the
-    /// status's turn key from before. Counts a turn that finished since then (`turns::finished`), seen at once when
-    /// `view` (read only then) shows the tab.
-    fn count_turn(&mut self, prev: Option<(LiveState, u64)>, failed: bool, view: &ViewSource) {
-        if let Some(live) = &self.info.live
-            && turns::finished(prev, live, failed)
-        {
-            let on_screen = turns::on_screen(&view(), &self.info.tab_id);
-            self.turn_state.count(&mut self.info.turns, live.since_ms, on_screen);
+    /// `Registry::settle_done`, on this row: show and count it after. False where no Done was held, or it says nothing.
+    fn settle_held(&mut self) -> bool {
+        let Some(done) = self.pending_done.take() else {
+            return false;
+        };
+        if self.info.state != SessionState::Running {
+            return false;
         }
+        if let Some(mut live) = self.hooked.clone() {
+            live.state = done.state;
+            live.phrase = done.phrase;
+            live.detail = done.detail;
+            live.since_ms = done.since_ms;
+            if done.recap.is_some() {
+                live.recap = done.recap;
+            }
+            self.note_under(&mut live);
+            self.keep_asking(&mut live);
+            self.hooked = Some(live);
+        } else if self.info.status_note.is_none() {
+            self.hooked = Some(done);
+            self.info.activity = None;
+        } else {
+            return false;
+        }
+        true
     }
 
     fn clear_stuck_outside_working(&mut self) {
@@ -1359,9 +1466,14 @@ struct State {
     closed: VecDeque<Entry>,
     /// The tab the main area drew at the last view report (`UiView::main_tab`), for Mark unread's hold.
     main_tab: Option<String>,
+    /// The selected tab, for a command's end (#800): as the window last said it (`UiView::selected_tab`), or by a window
+    /// that doesn't say, the last tab the main area drew, which stays it while something covers that area.
+    selected_tab: Option<String>,
     /// The shell panel's shell while it is not on the list (`open_panel`): its agent's reports fold here and its turns
     /// count, but it is no row. `adopt` moves it into `open`.
     panel: Option<Entry>,
+    /// The harnesses whose live status is switched off (`Registry::live_status_off`).
+    status_off: Vec<String>,
 }
 
 impl State {
@@ -1447,13 +1559,16 @@ impl Registry {
             last_prompt: 0,
             closed: VecDeque::new(),
             main_tab: None,
+            selected_tab: None,
             panel: None,
+            status_off: Vec::new(),
         };
         let (tx, _rx) = watch::channel(state.snapshot());
         let nothing_seen: ViewSource = Arc::new(|| UiView {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         });
         Self {
             state: Mutex::new(state),
@@ -1569,9 +1684,9 @@ impl Registry {
     /// When the shell was the panel's (`open_panel`), its entry leaves the panel in the same critical section, so a
     /// report can't fall between the two. The row keeps what the panel's entry followed: the current directory, and what
     /// its agent reported there: the turns and the seen ones, the live status, a held Done and a wait for subagents, so a
-    /// turn that finishes across the move counts once, and the conversations that run there, with which of them run
-    /// behind the shell (#647). Without a panel entry, `reported` reads the directory the shell last reported; it is
-    /// called under the registry's lock, so a report the shell sends meanwhile reaches the row.
+    /// turn that finishes across the move counts once, the question its harness queued (#797), and the conversations that
+    /// run there, with which of them run behind the shell (#647). Without a panel entry, `reported` reads the directory the
+    /// shell last reported; it is called under the registry's lock, so a report the shell sends meanwhile reaches the row.
     ///
     /// Nobody named the shell: the row's name follows what runs in it, and `relaunch`'s name, its profile's, is its
     /// shell's.
@@ -1613,12 +1728,19 @@ impl Registry {
             entry.dir_generation = panel.dir_generation;
             entry.info.turns = panel.info.turns;
             entry.turn_state = panel.turn_state;
-            entry.info.live = panel.info.live;
+            entry.hooked = panel.hooked;
+            entry.joined = panel.joined;
+            entry.asked = panel.asked.carried();
             entry.pending_done = panel.pending_done;
             entry.waiting = panel.waiting;
             entry.running = panel.running;
+            // The command that runs in it ends in the tab, and one that ended was the panel's.
+            entry.command_end = panel.command_end.carried();
             // The row shows it once the watcher names the harness (`follow_harness`).
             entry.unreadable = panel.unreadable;
+            entry.reports = panel.reports;
+            entry.reports.off = state.status_off.clone();
+            entry.show_status();
         }
         state.open.push(entry);
         self.tx.send_replace(state.snapshot());
@@ -1922,11 +2044,14 @@ impl Registry {
                     // No process of this core has run in it yet.
                     generation: None,
                 },
+                hooked: None,
+                joined: Default::default(),
                 spec,
                 generation,
                 running: Default::default(),
                 waiting: false,
                 pending_done: None,
+                passed_done: None,
                 session_started: false,
                 stuck: StuckTracker::default(),
                 last_input: None,
@@ -1936,7 +2061,9 @@ impl Registry {
                 harness_exited: false,
                 reopened: false,
                 agent_prompt: false,
+                called_ms: None,
                 asked: Default::default(),
+                reports: Default::default(),
                 listen_pending: Vec::new(),
                 foreground_from_hooks: false,
                 hook_mark_watched: false,
@@ -1960,6 +2087,7 @@ impl Registry {
                 ssh: Default::default(),
                 click_found: Default::default(),
                 background: tab.terminal_background.clone(),
+                command_end: Default::default(),
             };
             // The tab comes back where it was, not where it started.
             entry.follow_shell(tab.current_dir.as_deref().unwrap_or(&tab.cwd));
@@ -2554,7 +2682,7 @@ impl Registry {
             self.tell_conversations(&state);
             return false;
         };
-        let changed = match report {
+        let mut changed = match report {
             HarnessReport::Started {
                 agent,
                 session_id,
@@ -2569,7 +2697,15 @@ impl Registry {
                 // After `session_starts`, which forgets the last ended session: the one this start ends is refused from
                 // here on.
                 let ended = entry.conversation_starts(agent, session_id, start, watched);
-                entry.harness_runs(agent, session_id, dir, watched) | ended | unmarked
+                let ran = entry.harness_runs(agent, session_id, dir, watched) | ended | unmarked;
+                // Where hooks alone name the harness, one that was killed keeps the name until this start: what was printed
+                // since was not this one. Guard: not at a compaction, which comes by itself while a subagent's prompt is open.
+                // The wait would be told again with its hook's later time, and its reported end would find no record.
+                let another = start != Start::Compacted
+                    && entry.foreground_from_hooks
+                    && entry.reporting_harness() == Some(agent)
+                    && !entry.runs_below(agent, session_id);
+                ran | (another && entry.reported_before_a_hook())
             }
             HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir, watched),
             HarnessReport::Ended { agent, session_id } => entry.harness_ended(agent, session_id).1,
@@ -2590,6 +2726,8 @@ impl Registry {
         // After the fold: the end of the conversation a start takes the place of (`conversation_starts`) comes first.
         if let Some((agent, session_id, starts)) = report.ran() {
             entry.conversation_reported(agent, session_id, starts);
+            // Also one that runs below the followed session, whose events fold into nothing.
+            changed |= starts && entry.another_session(agent, session_id);
             if let Some(id) = session_id.filter(|_| starts) {
                 state.conversation_moved_to(by.tab_id, agent, id);
             }
@@ -2727,6 +2865,12 @@ impl Registry {
     pub fn note_typed(&self, tab_id: &str, typed: Typed) {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
+            // The shell panel's shell is no row, so its keys answer nothing, but it takes a plan to the row it may become.
+            if let Some(panel) = state.panel.as_mut().filter(|e| e.info.tab_id == tab_id)
+                && typed == Typed::Esc
+            {
+                panel.plan_dismissed();
+            }
             return;
         };
         if entry.typed(typed) {
@@ -2751,23 +2895,30 @@ impl Registry {
 
     /// Applies a view report, already counted unfocused and empty for a hidden window (`AppState::effective_view`), in
     /// one critical section: its main-area tab moves each Mark unread hold on, then each tab it shows
-    /// (`turns::on_screen`) has its finished turns seen, unless still held, and its attention cleared. The shell panel's
+    /// (`turns::on_screen`) has its finished turns seen, unless still held, and its attention cleared. What a tab says of
+    /// its command's end is over once it is the selected one, seen or not (`registry::command_end`). The shell panel's
     /// shell is seen as a row is, when the report lists it. Broadcasts once, only on a change.
     pub fn apply_view(&self, view: &UiView) {
         let mut guard = self.state.lock().unwrap();
         let state = &mut *guard;
         state.main_tab = view.main_tab.clone();
+        let selected = view.selected_tab.as_ref().or(view.main_tab.as_ref());
+        if selected.is_some() {
+            state.selected_tab = selected.cloned();
+        }
         let mut changed = false;
         for entry in state.open.iter_mut().chain(state.panel.iter_mut()) {
-            entry
-                .turn_state
-                .follow_main(view.main_tab.as_deref() == Some(entry.info.tab_id.as_str()));
+            let on_main = view.main_tab.as_deref() == Some(entry.info.tab_id.as_str());
+            entry.turn_state.follow_main(on_main);
+            if selected == Some(&entry.info.tab_id) {
+                changed |= entry.end_over();
+            }
             if !turns::on_screen(view, &entry.info.tab_id) {
                 continue;
             }
             changed |= entry.turn_state.see(&mut entry.info.turns);
             if !entry.agent_prompt {
-                changed |= entry.drop_attention();
+                changed |= entry.call_seen();
             }
         }
         if changed {
@@ -2836,7 +2987,7 @@ impl Registry {
             .iter_mut()
             .filter(|e| view.visible_tabs.contains(&e.info.tab_id) && !e.agent_prompt)
         {
-            changed |= entry.drop_attention();
+            changed |= entry.call_seen();
         }
         if changed {
             self.tx.send_replace(state.snapshot());
@@ -2846,9 +2997,9 @@ impl Registry {
     /// Folds a shell-integration mark into the tab's command state, and a terminal program's notification
     /// or bell into its attention, unless `view` already shows the tab in a focused window: attention the person
     /// can see is seen. Marks for an exited or unknown tab are ignored, and so is a prompt or command mark (C, D, A) of
-    /// a process the tab no longer runs (`Reporter`). Broadcasts only on a change; each prompt the shell reaches is one
-    /// (#554). A directory report is not folded here: it goes to `report_dir` with the generation of the process that
-    /// sent it.
+    /// a process the tab no longer runs (`Reporter`). A command that ends in a tab that isn't the selected one is said on
+    /// its row (`registry::command_end`). Broadcasts only on a change; each prompt the shell reaches is one (#554). A
+    /// directory report is not folded here: it goes to `report_dir` with the generation of the process that sent it.
     pub fn mark<'a>(&self, by: impl Into<Reporter<'a>>, mark: Mark, view: &UiView) {
         let by = by.into();
         let tab_id = by.tab_id;
@@ -2885,7 +3036,9 @@ impl Registry {
         };
         if let Some((message, bell)) = signal {
             let on_screen = view.window_focused && view.visible_tabs.iter().any(|t| t == tab_id);
+            // A harness that reports its own waits rings for them too, and when its turn is done: that raises none.
             if !on_screen
+                && !entry.hears_reports()
                 && attention_allowed(&entry.info, bell, entry.last_input, Instant::now())
                 && entry.note_attention(message)
             {
@@ -2898,6 +3051,7 @@ impl Registry {
         if !by.sent(entry) {
             return;
         }
+        let ends = entry.command_ends(&mark);
         let (last_exit, number) = match entry.info.command {
             CommandState::Prompt { last_exit, number } => (last_exit, number),
             _ => (None, None),
@@ -2909,6 +3063,9 @@ impl Registry {
                 entry.harness_left_front(&agent);
             }
             entry.back_at_the_prompt();
+            // Also where no hook named the harness yet, in a row that was the shell panel's; shown with the reports' end below.
+            entry.asked.asker_gone();
+            entry.joined.plan.forget();
             // Its row drops it with the harness's name below.
             entry.unreadable = None;
         }
@@ -2925,6 +3082,10 @@ impl Registry {
             entry.drop_harness_status();
             cleared |= entry.info != before;
         }
+        // Whatever reported before the prompt, or before a command that no harness runs in yet, is gone.
+        if command_ended || (matches!(mark, Mark::Executed) && entry.info.harness.is_none()) {
+            cleared |= entry.drop_reports();
+        }
         if matches!(mark, Mark::Executed) {
             entry.executed_seen = true;
             entry.command_starts();
@@ -2934,6 +3095,15 @@ impl Registry {
         if command_ended || matches!(mark, Mark::Executed) {
             entry.started = Started::Unread;
             entry.resuming = None;
+        }
+        if matches!(mark, Mark::Executed) {
+            cleared |= entry.end_over();
+        }
+        // Whether the tab is the selected one is asked here and not of `view`, which was read before the lock: the tab may
+        // have been selected since, and nothing would end what is told now.
+        if ends && state.selected_tab.as_deref() != Some(tab_id) {
+            entry.tell_end();
+            cleared = true;
         }
         // #554: a shell's prompt hook sends D, then A, so D is where the prompt is reached and takes its number, and the A
         // after it is the same prompt. An A with no D is one drawn again (a PS1 that marks itself, PowerShell's Ctrl+L),
@@ -2962,7 +3132,10 @@ impl Registry {
             | Mark::Progress(_)
             | Mark::Bell
             | Mark::HarnessEnd(_)
-            | Mark::Attested => return,
+            | Mark::Attested
+            | Mark::Status(_)
+            | Mark::StatusQuery
+            | Mark::FullReset => return,
         };
         let changed = entry.info.command != next;
         if changed {
@@ -2995,7 +3168,7 @@ impl Registry {
         by: impl Into<Reporter<'a>>,
         f: impl FnOnce(Option<&LiveStatus>) -> Option<Fold>,
     ) {
-        self.update_live_with(by, |entry| f(entry.info.live.as_ref()));
+        self.update_live_with(by, |entry| f(entry.hooked.as_ref()));
     }
 
     /// `update_live_turn`, where `f` sees the whole row, and may note on it what it folded, in the same step.
@@ -3028,7 +3201,7 @@ impl Registry {
             return;
         };
         let folded = entry.take_live(
-            |entry| f(entry.info.live.as_ref()).map(Fold::from),
+            |entry| f(entry.hooked.as_ref()).map(Fold::from),
             &view,
             pending == Some(true),
         );
@@ -3125,16 +3298,14 @@ impl Registry {
             let at_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
-            let live = entry
-                .info
-                .live
-                .get_or_insert_with(|| crate::agents::common::blank(at_ms));
+            let live = entry.hooked.get_or_insert_with(|| crate::agents::common::blank(at_ms));
             live.subagents = count;
             // Only a SubagentStop that took an id out is a subagent finishing; the main Stop and SessionEnd
             // clear the set too, and those are not.
             if body.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("SubagentStop") {
                 live.subagents_finished = live.subagents_finished.saturating_add(1);
             }
+            entry.show_status();
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -3145,7 +3316,8 @@ impl Registry {
     /// Broadcasts only when the live status changes. A report of a process the tab no longer runs changes nothing
     /// (`Reporter`).
     pub fn follow_subagent_wait<'a>(&self, by: impl Into<Reporter<'a>>, body: &serde_json::Value) {
-        use crate::agents::claude::status::{WAITING_PHRASE, running_subagents};
+        use crate::agents::claude::status::running_subagents;
+        use crate::agents::common::WAITING_PHRASE;
 
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.status_mut(by.into())
@@ -3171,12 +3343,13 @@ impl Registry {
                 }
             }
             if entry.waiting
-                && let Some(live) = entry.info.live.as_mut()
+                && let Some(live) = entry.hooked.as_mut()
                 && live.state == LiveState::Working
                 && live.phrase != WAITING_PHRASE
             {
                 live.phrase = WAITING_PHRASE.to_string();
                 live.detail = None;
+                entry.show_status();
                 self.tx.send_replace(state.snapshot());
             }
         }
@@ -3201,17 +3374,15 @@ impl Registry {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.reported_by_mut(by.into())
             && entry.awaits_subagents_end()
-            && let Some(live) = entry.info.live.as_mut()
+            && let Some(live) = entry.hooked.as_mut()
         {
-            let prev = turns::key(Some(live));
             live.state = LiveState::Done;
             live.phrase = "Done".to_string();
             live.detail = None;
             live.since_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
-            entry.count_turn(prev, false, &view);
-            entry.clear_stuck_outside_working();
+            entry.show_and_count(false, &view);
             entry.waiting = false;
             entry.pending_done = None;
             self.tx.send_replace(state.snapshot());
@@ -3245,31 +3416,18 @@ impl Registry {
     /// (`Entry::keep_asking`). Broadcasts once; otherwise changes nothing. Only while the tab runs the process that held it (`Reporter`):
     /// a timer the old process armed, firing after a Restart, leaves the new process's held Done alone (#423).
     pub fn settle_done<'a>(&self, by: impl Into<Reporter<'a>>) {
+        self.settle_done_where(by.into(), |_| true);
+    }
+
+    /// `settle_done`, where the held Done `is` the one meant.
+    fn settle_done_where(&self, by: Reporter<'_>, is: impl FnOnce(&LiveStatus) -> bool) {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.reported_by_mut(by.into())
-            && let Some(done) = entry.pending_done.take()
-            && entry.info.state == SessionState::Running
+        if let Some(entry) = state.reported_by_mut(by)
+            && entry.pending_done.as_ref().is_some_and(is)
+            && entry.settle_held()
         {
-            let prev = turns::key(entry.info.live.as_ref());
-            if let Some(mut live) = entry.info.live.clone() {
-                live.state = done.state;
-                live.phrase = done.phrase;
-                live.detail = done.detail;
-                live.since_ms = done.since_ms;
-                if done.recap.is_some() {
-                    live.recap = done.recap;
-                }
-                entry.keep_asking(&mut live);
-                entry.info.live = Some(live);
-            } else if entry.info.status_note.is_none() {
-                entry.info.live = Some(done);
-                entry.info.activity = None;
-            } else {
-                return;
-            }
-            entry.count_turn(prev, false, &view);
-            entry.clear_stuck_outside_working();
+            entry.show_and_count(false, &view);
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -3532,7 +3690,8 @@ impl Registry {
                 // readings start now.
                 entry.displaced_by = None;
             }
-            if launched && entry.follow_harness() {
+            let ended = entry.drop_reports();
+            if (launched && entry.follow_harness()) | ended {
                 self.tx.send_replace(state.snapshot());
             } else {
                 self.tell_conversations(&state);
@@ -3560,6 +3719,13 @@ impl Registry {
             .chain(state.closed.iter())
             .find(|e| e.info.tab_id == tab_id)
             .map(|e| e.spec.profile_id.clone())
+    }
+
+    /// The profile the shell panel's shell started with, while `tab_id` is its id. It is no tab (`profile_of_tab`).
+    pub fn profile_of_panel(&self, tab_id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let panel = state.panel.as_ref().filter(|e| e.info.tab_id == tab_id)?;
+        Some(panel.spec.profile_id.clone())
     }
 
     /// The folder the tab started in, whether the tab is open or among the recently closed.
@@ -5637,7 +5803,7 @@ mod tests {
     /// under the own agent's harness and name.
     #[test]
     fn an_own_agent_running_claude_codes_program_counts_and_waits_for_its_subagents_and_holds_its_done() {
-        use crate::agents::claude::status::WAITING_PHRASE;
+        use crate::agents::common::WAITING_PHRASE;
         let reg = Registry::new();
         own_agent_row(&reg, "claude");
         let by = report_of("claude");
@@ -5819,6 +5985,7 @@ mod tests {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         }
     }
 
@@ -5833,6 +6000,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["a".into()],
             main_tab: None,
+            selected_tab: None,
         };
         reg.mark("a", Mark::Notify(Some("Build done".into())), &seen);
         reg.mark("a", Mark::Bell, &seen);
@@ -5847,11 +6015,13 @@ mod tests {
                 window_focused: false,
                 visible_tabs: vec!["a".into()],
                 main_tab: None,
+                selected_tab: None,
             },
             UiView {
                 window_focused: true,
                 visible_tabs: vec!["b".into()],
                 main_tab: None,
+                selected_tab: None,
             },
             away(),
         ];
@@ -5888,6 +6058,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["a".into()],
             main_tab: None,
+            selected_tab: None,
         });
         assert!(row(&reg, "a").attention.is_some());
         // An unknown tab is ignored.
@@ -6159,6 +6330,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["a".into()],
             main_tab: None,
+            selected_tab: None,
         });
         assert_eq!(row(&reg, "a").attention, None);
         assert!(row(&reg, "b").attention.is_some());
@@ -6173,6 +6345,7 @@ mod tests {
             window_focused: false,
             visible_tabs: vec!["a".into()],
             main_tab: None,
+            selected_tab: None,
         });
         assert!(row(&reg, "a").attention.is_some());
     }
@@ -6258,7 +6431,7 @@ mod tests {
 
     #[test]
     fn a_subagents_tool_events_keep_the_wait() {
-        use crate::agents::claude::status::WAITING_PHRASE;
+        use crate::agents::common::WAITING_PHRASE;
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         stop_with_running_subagent(&reg);
@@ -6303,7 +6476,7 @@ mod tests {
     // The wait's phrase names no tool, so a subagent's command does not stay behind it as the row's detail.
     #[test]
     fn the_wait_and_its_end_carry_no_tools_detail() {
-        use crate::agents::claude::status::WAITING_PHRASE;
+        use crate::agents::common::WAITING_PHRASE;
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         stop_with_running_subagent(&reg);

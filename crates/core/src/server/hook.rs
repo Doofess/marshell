@@ -103,13 +103,20 @@ pub async fn post(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
+    let mut kept = json.clone();
+    // A plan is the person's as a prompt is; its path says all that is needed (#798, #799).
+    match agent.as_str() {
+        "claude" => crate::agents::claude::panel::strip_plan_text(&mut kept),
+        "antigravity" => crate::agents::antigravity::strip_plan_text(&mut kept),
+        _ => {}
+    }
     let rec = HookEventRecord {
         at_ms,
         role,
         agent: agent.clone(),
         tab: tab.clone(),
         bridge_version: header(&headers, HEADER_VERSION).unwrap_or("").to_string(),
-        body: json.clone(),
+        body: kept,
     };
     st.hook_log().push(rec, |tab| st.session(tab).is_some());
     // A call from an earlier process of the tab (one a Restart replaced, sent before it and arriving after) is that
@@ -172,6 +179,16 @@ pub async fn post(
         // Ended, as one the watcher named does: the watcher takes the harness, with its status, once it sees it go.
         left = below.is_some_and(|below| below || st.registry().effective_agent(tab).is_none());
     }
+    // What the event says of the questions in the terminal, kept before the fold, which waits for the harness's version and
+    // shows nothing with live status off. Before the check below: the session that queued a question ends it also on a row
+    // that names another harness, and the registry takes nothing else from that one (`Registry::question_followed`).
+    if let Some(tab) = tab.as_deref() {
+        match role {
+            HookRole::Event => st.registry().question_followed(by(tab), &json),
+            HookRole::Permission => st.registry().asker_asks(by(tab), &json),
+            _ => {}
+        }
+    }
     // Grok Build runs Claude Code's hooks too. A tab that runs another agent takes no event or request
     // from this one, so its own prompt applies.
     if let Some(tab) = tab.as_deref()
@@ -211,13 +228,11 @@ pub async fn post(
     // The harness is about to ask in its terminal, so StackADE types nothing there until that question is over. Kept
     // before the fold, which waits for the harness's version and shows nothing with live status off. Antigravity's
     // request is its `PreToolUse`, sent for every call, asked about or not: its status line says when it asks.
-    if let Some(tab) = tab.as_deref() {
-        let request = json.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("PermissionRequest");
-        match role {
-            HookRole::Permission if request => st.registry().question_asked(by(tab), &json),
-            HookRole::Event => st.registry().question_followed(by(tab), &json),
-            _ => {}
-        }
+    if role == HookRole::Permission
+        && let Some(tab) = tab.as_deref()
+        && json.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("PermissionRequest")
+    {
+        st.registry().question_asked(by(tab), &json);
     }
     // A prompt that names an alias gets the note as context. Every prompt of a tab that StackADE opened sets the
     // header chip, so a prompt that names nothing clears it. Antigravity has no prompt event: each model call of a
@@ -291,12 +306,17 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
     let session_id = session_of(agent, json);
     let dir = text("cwd");
     Some(match event {
+        // A subagent of Antigravity is a conversation of its own, whose start is none of the tab's.
+        Some("SessionStart") if agent == "antigravity" && !own_root(json) => {
+            HarnessReport::Running { agent, session_id, dir }
+        }
         Some("SessionStart") if role == HookRole::Event && json.get("agent_id").is_none() => {
             // Claude Code's and Codex's start says how it came about. Codex's `/new` says `startup` as a new process does
             // (`docs/research/2026-12-09-codex-conversation-split.md`), so only Claude Code's names a new process.
             // Antigravity's says nothing, and its `--conversation` sends no start at all.
             let start = match (agent, text("source")) {
                 ("claude" | "codex", Some("resume")) => Start::Resumed,
+                ("claude" | "codex", Some("compact")) => Start::Compacted,
                 ("claude", Some("startup")) => Start::Process,
                 _ => Start::Conversation,
             };
@@ -350,9 +370,9 @@ fn starts_prompt(agent: &str, json: &serde_json::Value) -> bool {
 }
 
 /// Whether Antigravity's hook event `json` is of a conversation that belongs to no other: its `rootConversationId` is its
-/// own id, as in every recording of 1.6.4, or it names none (absent on 1.4; null or empty is read so too). One that
-/// names another is taken for a subagent's, whose turn is never a person's pick. No subagent is recorded, so that a
-/// subagent's event looks so is unproven.
+/// own id, as in every recording of a main conversation, or it names none (absent on 1.4; null or empty is read so too).
+/// One that names another is a subagent's (recorded on 1.6.7, `waits/1.6.7/subagent-permission.jsonl`), whose start and
+/// turn are never a person's pick.
 fn own_root(json: &serde_json::Value) -> bool {
     json.get("rootConversationId")
         .is_none_or(|root| root.is_null() || root == "" || Some(root) == json.get("conversationId"))
@@ -371,8 +391,8 @@ fn session_of<'a>(agent: &str, json: &'a serde_json::Value) -> Option<&'a str> {
 
 /// Whether hook event `name` of `agent` starts a turn (true) or ends one (false), or neither (None). A turn cut short
 /// ends too, as the history's copy reads it (`history::copy_event`): Codex sends `Interrupt` and no `Stop` after one,
-/// and Claude Code's failed turn sends `StopFailure`. Antigravity is read at its `Stop` alone: nothing on record says
-/// whether an interrupted turn sends one.
+/// and Claude Code's failed turn sends `StopFailure`. Antigravity sends nothing after a no or an Esc: its report ends that
+/// turn (`registry::reported_end`), and in a version that reports nothing it ends at its next `Stop` alone.
 fn turn_event(agent: &str, name: &str) -> Option<bool> {
     match (agent, name) {
         ("claude" | "codex", "UserPromptSubmit") | ("antigravity", "PreInvocation") => Some(true),
@@ -646,6 +666,8 @@ async fn fold_live_with(
     })
     .await
     .unwrap_or((None, None, None));
+    // The person's message to the session itself: a subagent's first model call is none, though Antigravity's looks like one.
+    let message = starts_prompt(agent, body) && body.get("agent_id").is_none() && own_root(body);
     // From here every write names the process the call came from (`Reporter`): a Restart may have come during the wait
     // above, and a call of the process it replaced then writes nothing to the new one's row (#423).
     match gate(version.as_deref()) {
@@ -667,7 +689,7 @@ async fn fold_live_with(
         Gate::Known | Gate::Newer(_) if agent == "codex" => {
             // No Done hold, subagent count or stuck check: those follow Claude Code's events.
             st.registry()
-                .update_live_event(by, body, |prev| codex::status::fold_event(prev, body, at_ms));
+                .update_live_event(by, body, message, |prev| codex::status::fold_event(prev, body, at_ms));
             if let Some(mode) = codex::status::mode_of(body) {
                 st.registry().set_live_mode(by, agent, mode);
             }
@@ -675,6 +697,7 @@ async fn fold_live_with(
         }
         Gate::Known | Gate::Newer(_) if agent == "antigravity" => {
             if role == HookRole::Statusline {
+                st.registry().note_review(by, body);
                 st.registry()
                     .update_live_prompt(by, antigravity::status::confirmation_pending(body), |prev| {
                         Some(antigravity::status::fold_statusline(prev, body, at_ms))
@@ -682,8 +705,16 @@ async fn fold_live_with(
             } else {
                 // Any hook event means agy went on: its own prompt, if one was showing, is answered.
                 st.registry().agent_prompt(by, false);
-                st.registry()
-                    .update_live(by, |prev| antigravity::status::fold_event(prev, body, at_ms));
+                st.registry().end_before(by, body);
+                st.registry().update_live_event(by, body, message, |prev| {
+                    antigravity::status::fold_event(prev, body, at_ms)
+                });
+                // Held until its report says how the turn ended (`registry::reported_end`), and no longer than this.
+                if is_stop(body)
+                    && let Some(held_ms) = st.registry().held_end(by)
+                {
+                    settle_later(st, by, Some(held_ms));
+                }
             }
             st.registry().set_status_note(by, None);
         }
@@ -716,7 +747,7 @@ async fn fold_live_with(
                 // A Stop that would read Done is held for `done_settle`: a turn that resumes within it
                 // (the next event cancels the hold) never shows Done.
                 let mut done = None;
-                st.registry().update_live_event(by, body, |prev| {
+                st.registry().update_live_event(by, body, message, |prev| {
                     match fold_event_with(prev, body, at_ms, server.as_deref()) {
                         Some(next) if is_stop(body) && next.state == LiveState::Done => {
                             done = Some(next);
@@ -732,22 +763,10 @@ async fn fold_live_with(
                 st.registry().follow_subagent_wait(by, body);
                 if let Some(done) = done {
                     if st.registry().hold_done(by, done.clone()) {
-                        let st = st.clone();
-                        let tab = tab.to_string();
-                        // The timer names the process that held the Done, so it never settles a later one's (#423).
-                        let generation = by.generation;
-                        tokio::spawn(async move {
-                            tokio::time::sleep(st.done_settle()).await;
-                            st.registry().settle_done(Reporter {
-                                tab_id: &tab,
-                                generation,
-                                agent: None,
-                                session: None,
-                            });
-                        });
+                        settle_later(st, by, None);
                     } else {
                         // Not a row that holds (another agent's): show it at once, as before.
-                        st.registry().update_live_event(by, body, |_| Some(done));
+                        st.registry().update_live_event(by, body, false, |_| Some(done));
                     }
                 }
                 if st.registry().awaits_subagents_end(by) {
@@ -772,6 +791,28 @@ async fn fold_live_with(
             st.registry().set_status_note(by, None);
         }
     }
+}
+
+/// Shows the Done held in `by`'s tab once `done_settle` has passed, if it is still held. `held_ms`: only the one of that
+/// time (`Registry::settle_end`).
+fn settle_later(st: &AppState, by: Reporter<'_>, held_ms: Option<u64>) {
+    let st = st.clone();
+    let tab = by.tab_id.to_string();
+    // The timer names the process that held the Done, so it never settles a later one's (#423).
+    let generation = by.generation;
+    tokio::spawn(async move {
+        tokio::time::sleep(st.done_settle()).await;
+        let by = Reporter {
+            tab_id: &tab,
+            generation,
+            agent: None,
+            session: None,
+        };
+        match held_ms {
+            Some(held_ms) => st.registry().settle_end(by, held_ms),
+            None => st.registry().settle_done(by),
+        }
+    });
 }
 
 /// Whether the body is the main turn's Stop.
@@ -1605,7 +1646,7 @@ mod tests {
     /// process's timer ends the wait.
     #[tokio::test(start_paused = true)]
     async fn the_old_processs_subagent_timer_leaves_the_new_ones_wait() {
-        use crate::agents::claude::status::WAITING_PHRASE;
+        use crate::agents::common::WAITING_PHRASE;
         const WAIT: Duration = Duration::from_millis(1_000);
         let home = tempfile::tempdir().unwrap();
         let st = returned_to_shell(home.path(), "claude").with_subagent_wait(WAIT);
@@ -1677,6 +1718,7 @@ mod tests {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         };
         st.registry().mark("a", mark, &view);
     }
@@ -1882,6 +1924,13 @@ mod tests {
         use crate::pty::Mark;
         let home = tempfile::tempdir().unwrap();
         let st = settling_shell_tab(home.path());
+        // The selected tab, where a command that ends says nothing itself (#800).
+        st.report_view(stackade_protocol::api::UiView {
+            window_focused: false,
+            visible_tabs: Vec::new(),
+            main_tab: Some("a".into()),
+            selected_tab: None,
+        });
         shell_mark(&st, Mark::Executed);
         shell_mark(&st, Mark::Finished(Some(0)));
         let before = row_of(&st);
@@ -2527,8 +2576,12 @@ mod tests {
             terminal_theme: None,
             detected: true,
         };
+        // No harness on Windows itself: the distro's is the one that counts.
         let st = AppState::new("test-token".into(), 5555, vec![], home.into(), vec![profile])
             .with_wsl_version(Some(version.into()))
+            .with_claude_version(None)
+            .with_codex_version(None)
+            .with_agy_version(None)
             .with_claude_compact_paths(home.join("user"), vec![]);
         st.registry().reserve(
             "a",
@@ -2682,6 +2735,690 @@ mod tests {
         assert_eq!(row_of(&st).harness.as_deref(), Some("claude"));
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
         assert_eq!(live_of(&st), Some(LiveState::Working));
+    }
+
+    /// Each tab where only hooks name the harness, whose version StackADE can't read, so that no live status follows: a
+    /// WSL tab, and `wsl` typed in a PowerShell tab.
+    fn tabs_named_by_hooks(home: &std::path::Path) -> [(&'static str, AppState); 2] {
+        let wsl = wsl_tab(home, None, "").with_wsl_version(None);
+        shell_mark(&wsl, crate::pty::Mark::Executed);
+        let typed = windows_shell_tab(home)
+            .with_claude_version(None)
+            .with_codex_version(None)
+            .with_agy_version(None);
+        shell_mark(&typed, crate::pty::Mark::Executed);
+        watcher_reads_chain(&typed, &["wsl.exe"], None);
+        [("a WSL tab", wsl), ("`wsl` typed", typed)]
+    }
+
+    /// The program in tab "a" prints that `app` waits for a permission.
+    fn prints_a_wait(st: &AppState, app: &str) {
+        let report = crate::pty::StatusReport {
+            state: crate::pty::ReportedState::Blocked,
+            kind: Some(crate::pty::BlockedKind::Permission),
+            id: None,
+            app: Some(app.into()),
+        };
+        let generation = st.registry().generation("a").unwrap();
+        st.registry().status_reported("a", generation, report);
+    }
+
+    const APPS: [(&str, &str); 3] = [
+        ("claude", "claude-code"),
+        ("codex", "codex"),
+        ("antigravity", "antigravity"),
+    ];
+
+    fn session_start(id: &str) -> serde_json::Value {
+        json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": id, "conversationId": id})
+    }
+
+    /// The review of #795: `cat notes.txt; claude`. What was printed before a hook names the harness was not it, as no
+    /// harness runs a hook while the question it starts with is open. What it reports from then on is.
+    #[tokio::test]
+    async fn a_report_from_before_a_hook_names_the_harness_is_not_its_own() {
+        for (agent, app) in APPS {
+            let home = tempfile::tempdir().unwrap();
+            for (why, st) in tabs_named_by_hooks(home.path()) {
+                prints_a_wait(&st, app);
+                event(&st, agent, session_start("s1")).await;
+                let row = row_of(&st);
+                assert_eq!(row.harness.as_deref(), Some(agent), "{why}");
+                assert_eq!(row.live, None, "{why} {agent}");
+                assert_eq!(row.attention, None, "{why} {agent}");
+                assert!(!st.registry().awaits_answer("a"), "{why} {agent}");
+                prints_a_wait(&st, app);
+                assert!(row_of(&st).attention.is_some(), "{why} {agent}: its own");
+            }
+        }
+    }
+
+    /// As above, where StackADE's first word of the harness is no start: Antigravity's `--conversation` sends none, and a
+    /// status line can come before it. The name alone drops what was printed.
+    #[tokio::test]
+    async fn a_report_from_before_another_hook_than_the_start_names_the_harness_is_not_its_own() {
+        for (agent, app, line, name) in [
+            ("antigravity", "antigravity", false, "PreInvocation"),
+            ("antigravity", "antigravity", true, ""),
+            ("claude", "claude-code", false, "UserPromptSubmit"),
+            ("claude", "claude-code", true, ""),
+            ("codex", "codex", false, "UserPromptSubmit"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            for (why, st) in tabs_named_by_hooks(home.path()) {
+                prints_a_wait(&st, app);
+                if line {
+                    statusline(&st, agent, json!({"session_id": "s1"})).await;
+                } else {
+                    let first = json!({"hook_event_name": name, "session_id": "s1", "conversationId": "s1"});
+                    event(&st, agent, first).await;
+                }
+                let row = row_of(&st);
+                assert_eq!(row.harness.as_deref(), Some(agent), "{why} {name}");
+                assert_eq!(row.attention, None, "{why} {agent} {name}");
+                assert!(!st.registry().awaits_answer("a"), "{why} {agent} {name}");
+                prints_a_wait(&st, app);
+                assert!(row_of(&st).attention.is_some(), "{why} {agent} {name}: its own");
+            }
+        }
+    }
+
+    /// #799: Antigravity's status line runs on its first screens, where it has no conversation yet. What was reported by then
+    /// is the question it starts with where the watcher has read it in the tab. Anywhere else that may be a printed file's,
+    /// so the line drops it, as any harness's first hook does: in an administrator tab, whose processes the watcher can't
+    /// read, inside WSL, and before the watcher has looked.
+    #[tokio::test]
+    async fn antigravitys_first_status_line_leaves_the_question_only_where_the_watcher_read_it() {
+        let recorded = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
+        let line = || {
+            recorded(include_str!(
+                "../../tests/fixtures/antigravity/statusline/1.6.4/authenticating.json"
+            ))
+        };
+        let home = tempfile::tempdir().unwrap();
+        let st = windows_shell_tab(home.path()).with_agy_version(Some("1.6.4".into()));
+        let shows = |when: &str| {
+            let row = row_of(&st);
+            assert_eq!(row.harness.as_deref(), Some("antigravity"), "{when}");
+            let words = row
+                .live
+                .map(|live| live.phrase)
+                .or_else(|| row.attention.and_then(|a| a.message));
+            assert_eq!(words.as_deref(), Some("Needs Permission"), "{when}");
+            assert!(st.registry().awaits_answer("a"), "{when}");
+        };
+        shell_mark(&st, crate::pty::Mark::Executed);
+        prints_a_wait(&st, "antigravity");
+        watcher_reads(&st, Some("agy"), Some("antigravity"));
+        shows("read by the watcher");
+        statusline(&st, "antigravity", line()).await;
+        shows("its first line");
+        let next = include_str!("../../tests/fixtures/antigravity/statusline/1.6.4/initializing.json");
+        statusline(&st, "antigravity", recorded(next)).await;
+        shows("its next line");
+        let unread = |reading: bool| {
+            let st = windows_shell_tab(home.path()).with_agy_version(Some("1.6.4".into()));
+            shell_mark(&st, crate::pty::Mark::Executed);
+            if reading {
+                let generation = st.registry().generation("a").unwrap();
+                let nothing_read = crate::registry::Started::Unread;
+                st.registry().set_read_foreground("a", generation, None, nothing_read);
+            }
+            st
+        };
+        let mut tabs = Vec::from(tabs_named_by_hooks(home.path()));
+        tabs.push(("an administrator tab", unread(true)));
+        tabs.push(("before the watcher's first look", unread(false)));
+        for (why, st) in tabs {
+            prints_a_wait(&st, "antigravity");
+            statusline(&st, "antigravity", line()).await;
+            assert_eq!(row_of(&st).harness.as_deref(), Some("antigravity"), "{why}");
+            assert!(!st.registry().awaits_answer("a"), "{why}");
+        }
+    }
+
+    /// #796 in a tab where only the hooks name the harness: a WSL tab, and `wsl` typed in a PowerShell tab. A hook and a
+    /// report of one wait are one there too, in either order, and its reported end shows and opens nothing.
+    #[tokio::test]
+    async fn a_report_and_a_hook_are_one_wait_in_a_wsl_tab_too() {
+        use crate::pty::{BlockedKind, ReportedState, StatusReport};
+        for (agent, app, version) in [("claude", "claude-code", "2.1.302"), ("codex", "codex", "0.174.0")] {
+            for report_first in [true, false] {
+                let home = tempfile::tempdir().unwrap();
+                let version = Some(version.to_string());
+                let known = tabs_named_by_hooks(home.path()).map(|(why, st)| {
+                    let st = st.with_wsl_version(version.clone());
+                    (
+                        why,
+                        match agent {
+                            "claude" => st.with_claude_version(version.clone()),
+                            _ => st.with_codex_version(version.clone()),
+                        },
+                    )
+                });
+                for (why, st) in known {
+                    let why = format!("{why} {agent}, report first: {report_first}");
+                    let says = |state, kind| {
+                        let generation = st.registry().generation("a").unwrap();
+                        let report = StatusReport {
+                            state,
+                            kind,
+                            id: None,
+                            app: Some(app.into()),
+                        };
+                        st.registry().status_reported("a", generation, report);
+                    };
+                    let tool = |name: &str| json!({"hook_event_name": name, "session_id": "s1", "tool_name": "Bash", "tool_input": {"command": "npm test"}});
+                    event(&st, agent, session_start("s1")).await;
+                    says(ReportedState::Working, None);
+                    event(&st, agent, tool("UserPromptSubmit")).await;
+                    event(&st, agent, tool("PreToolUse")).await;
+                    if report_first {
+                        says(ReportedState::Blocked, Some(BlockedKind::Permission));
+                    } else {
+                        event(&st, agent, tool("PermissionRequest")).await;
+                    }
+                    let first = row_of(&st).live.expect(&why);
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    if report_first {
+                        event(&st, agent, tool("PermissionRequest")).await;
+                    } else {
+                        says(ReportedState::Blocked, Some(BlockedKind::Permission));
+                    }
+                    let both = row_of(&st).live.unwrap();
+                    assert_eq!(both.state, LiveState::NeedsPermission, "{why}");
+                    assert_eq!(both.since_ms, first.since_ms, "{why}");
+                    assert_eq!(both.detail.as_deref(), Some("npm test"), "{why}");
+                    says(ReportedState::Idle, None);
+                    assert_eq!(row_of(&st).live.unwrap().state, LiveState::Idle, "{why}");
+                    assert!(st.registry().awaits_answer("a"), "{why}");
+                }
+            }
+        }
+    }
+
+    /// A harness that was killed says no end, and the shell in `wsl` marks no prompt, so its name stands until the next
+    /// one starts: what was printed in between is not the next one's.
+    #[tokio::test]
+    async fn a_report_from_before_a_harness_starts_again_under_a_hooks_name_is_not_its_own() {
+        for (agent, app) in APPS {
+            let home = tempfile::tempdir().unwrap();
+            for (why, st) in tabs_named_by_hooks(home.path()) {
+                event(&st, agent, session_start("s1")).await;
+                prints_a_wait(&st, app);
+                // One that starts below it, in its turn, is not the one in front.
+                event(
+                    &st,
+                    agent,
+                    json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1"}),
+                )
+                .await;
+                event(&st, agent, session_start("below")).await;
+                let below = row_of(&st).attention.is_some();
+                event(&st, agent, session_start("s1")).await;
+                assert_eq!(row_of(&st).attention, None, "{why} {agent}");
+                assert!(!st.registry().awaits_answer("a"), "{why} {agent}");
+                if agent != "antigravity" {
+                    assert!(below, "{why} {agent}: the one below");
+                }
+            }
+        }
+    }
+
+    /// Tab "a", which was the Sidebar Shell until just now. Codex CLI's session `s1` queued a question there, and no hook of
+    /// it has come since the move, so nothing names the row's harness.
+    struct Moved {
+        st: AppState,
+        /// One for all its hooks: each `router` starts work of its own beside the core's.
+        app: axum::Router,
+        /// A WSL shell that marks no prompt, where hooks name the harness; else PowerShell, where the watcher does.
+        wsl: bool,
+        /// The process the hooks come from.
+        generation: u64,
+        _home: tempfile::TempDir,
+    }
+
+    impl Moved {
+        /// Not moved: a tab whose shell marks no command (Command Prompt). Codex CLI's session `s1` was started there with
+        /// a message, which came before the watcher read it, and queued a question after.
+        async fn typed_in_command_prompt() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let st = windows_shell_tab(home.path());
+            let tab = Self {
+                app: crate::server::router(st.clone()),
+                generation: st.registry().generation("a").unwrap(),
+                st,
+                wsl: false,
+                _home: home,
+            };
+            tab.run(&["s1 SessionStart", "s1 UserPromptSubmit", "reads codex"])
+                .await;
+            tab.run(&["s1 PreToolUse:queued", "s1 PostToolUse:queued"]).await;
+            tab
+        }
+
+        async fn new(wsl: bool) -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let st = if wsl {
+                wsl_tab(home.path(), None, "2.1.302")
+            } else {
+                windows_shell_tab(home.path())
+            };
+            let app = crate::server::router(st.clone());
+            let moved = Self {
+                st,
+                app,
+                wsl,
+                generation: 7,
+                _home: home,
+            };
+            moved.again().await;
+            moved
+        }
+
+        /// A new shell in place of the one before it, with a question of its own.
+        async fn again(&self) {
+            let reg = self.st.registry();
+            reg.release("a");
+            let shell = || crate::registry::Relaunch {
+                elevated: false,
+                profile_id: if self.wsl { "wsl-ubuntu" } else { "test" }.into(),
+                agent: None,
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            };
+            reg.open_panel("a", shell(), "C:/work".into(), 7, || None);
+            self.run(&["s1 UserPromptSubmit", "s1 PreToolUse:queued", "s1 PostToolUse:queued"])
+                .await;
+            reg.adopt("a", shell(), "C:/work".into(), 7, || None);
+            assert_eq!(row_of(&self.st).harness, None);
+        }
+
+        /// Runs `steps`: `reads claude` is what the watcher reads in front, and any other a hook of a session, whose first
+        /// letter says the harness: `s1` and `s2` are Codex CLI's, `c1` Claude Code's, `g1` Antigravity's.
+        async fn run(&self, steps: &[&str]) {
+            for step in steps {
+                match step.split_once(' ').unwrap() {
+                    ("reads", "wsl.exe") => watcher_reads(&self.st, Some("wsl.exe"), None),
+                    ("reads", agent) => watcher_sees(&self.st, Some(agent)),
+                    (session, name) => self.hook(session, name).await,
+                }
+            }
+        }
+
+        async fn hook(&self, session: &str, name: &str) {
+            use tower::ServiceExt;
+            let agent = match &session[..1] {
+                "c" => "claude",
+                "g" => "antigravity",
+                _ => "codex",
+            };
+            let (name, queued) = name.split_once(':').map_or((name, false), |(name, _)| (name, true));
+            let tool = if queued { "request_user_input_async" } else { "Bash" };
+            let body = json!({
+                "hook_event_name": name, "session_id": session, "source": "startup", "cwd": "C:/work",
+                "tool_name": tool, "tool_input": {"command": "npm test"}, "tool_use_id": tool, "stop_hook_active": false,
+                "last_assistant_message": "Done.", "background_tasks": [], "conversationId": session,
+                "rootConversationId": session, "invocationNum": 0, "fullyIdle": true, "stepIdx": 2, "error": "",
+                "terminationReason": "NO_TOOL_CALL",
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "npm test"}},
+            });
+            let role = if name == "PermissionRequest" {
+                "permission"
+            } else {
+                "event"
+            };
+            let request = axum::http::Request::builder()
+                .method("POST")
+                .uri("/v1/hook")
+                .header(axum::http::header::HOST, "127.0.0.1:5555")
+                .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
+                .header("x-stackade-role", role)
+                .header("x-stackade-agent", agent)
+                .header("x-stackade-tab", "a")
+                .header("x-stackade-version", "0.0.0")
+                .header("x-stackade-generation", self.generation.to_string())
+                .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap();
+            let res = self.app.clone().oneshot(request).await.unwrap();
+            assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        }
+
+        /// Whether the question stands: the row and the guard on StackADE's typing say the same of it, and so does what the
+        /// window was last told.
+        fn asks(&self, why: &str) -> bool {
+            let told = self.st.registry().subscribe().borrow().sessions[0].live.clone();
+            assert_eq!(told, row_of(&self.st).live, "{why}: told to the window");
+            let shown = live_of(&self.st) == Some(LiveState::NeedsQuestion);
+            assert_eq!(
+                self.st.registry().awaits_answer("a"),
+                shown,
+                "{why}: the guard and the row"
+            );
+            shown
+        }
+    }
+
+    /// #797: `wsl` typed in a PowerShell Sidebar Shell, and Codex CLI in it. Once the shell is a tab the watcher reads only
+    /// `wsl.exe` there, so nothing names Codex CLI, and its own word ends the question all the same.
+    #[tokio::test]
+    async fn a_moved_question_ends_where_the_watcher_reads_only_wsl() {
+        let tab = Moved::new(false).await;
+        for over in ["UserPromptSubmit", "Stop", "Interrupt", "SessionEnd"] {
+            tab.again().await;
+            tab.run(&["reads wsl.exe", "s1 PreToolUse"]).await;
+            assert!(tab.asks(over), "{over}: moved");
+            tab.hook("s1", over).await;
+            assert!(!tab.asks(over), "{over}");
+            let row = row_of(&tab.st);
+            assert_eq!(row.harness, None, "{over}: the row takes no other report of it");
+            assert_eq!(row.live.unwrap().state, LiveState::Working, "{over}: as it was moved");
+        }
+    }
+
+    /// #797: a WSL Sidebar Shell that marks no prompt. The first hook after the move is the end of a Codex CLI that quit,
+    /// which names no harness.
+    #[tokio::test]
+    async fn a_moved_question_ends_with_a_codex_that_quits_in_a_wsl_shell() {
+        let tab = Moved::new(true).await;
+        assert!(tab.asks("moved"));
+        tab.hook("s1", "SessionEnd").await;
+        assert!(!tab.asks("it quit"));
+        assert_eq!(row_of(&tab.st).harness, None);
+    }
+
+    /// The rows that follow the session that asked and didn't see its turn start: moved in that turn, and typed in Command
+    /// Prompt. The session has spoken there since.
+    async fn rows_that_missed_the_turns_start() -> [(&'static str, Moved); 3] {
+        let tabs = [
+            ("moved, WSL", Moved::new(true).await),
+            ("moved, PowerShell", Moved::new(false).await),
+            ("Command Prompt", Moved::typed_in_command_prompt().await),
+        ];
+        for (why, tab) in &tabs {
+            if !tab.wsl {
+                tab.run(&["reads codex"]).await;
+            }
+            tab.run(&["s1 PreToolUse"]).await;
+            assert_eq!(row_of(&tab.st).harness.as_deref(), Some("codex"), "{why}");
+            assert!(tab.asks(why), "{why}");
+        }
+        tabs
+    }
+
+    /// #797: a tool of the asking turn runs `codex exec`. The row knows of no turn that it could run in, so it takes that
+    /// session for the next conversation; the question is back with the asking turn's next word all the same.
+    #[tokio::test]
+    async fn a_session_the_asking_turn_starts_hides_its_question_and_never_ends_it() {
+        for (why, tab) in rows_that_missed_the_turns_start().await {
+            for nested in ["s2 SessionStart", "s2 UserPromptSubmit"] {
+                tab.run(&[nested]).await;
+                assert!(!tab.asks(why), "{why}, {nested}");
+            }
+            for beside in ["s1 PostToolUse", "s2 Stop", "s2 SessionEnd", "s1 PreToolUse"] {
+                tab.run(&[beside]).await;
+                assert!(tab.asks(why), "{why}, {beside}");
+            }
+            tab.run(&["s1 Stop"]).await;
+            assert!(!tab.asks(why), "{why}: its turn is over");
+        }
+    }
+
+    /// #797: the asking turn failed without a word, and `/new` began the next conversation: the question is gone, and what
+    /// that conversation asks is the row's, and closed to StackADE's typing, as on a row that had no question.
+    #[tokio::test]
+    async fn the_conversation_after_a_failed_asking_turn_has_the_row_and_its_own_waits() {
+        for (why, tab) in rows_that_missed_the_turns_start().await {
+            tab.run(&["s2 SessionStart", "s2 UserPromptSubmit"]).await;
+            assert!(!tab.asks(why), "{why}: gone");
+            tab.run(&["s2 PermissionRequest"]).await;
+            assert!(tab.st.registry().awaits_answer("a"), "{why}: its request");
+            assert_eq!(live_of(&tab.st), Some(LiveState::NeedsPermission), "{why}");
+            tab.run(&["s2 PostToolUse", "s2 Stop"]).await;
+            assert!(!tab.asks(why), "{why}: over");
+            assert_eq!(live_of(&tab.st), Some(LiveState::Done), "{why}");
+            // `hook` gives every session's question the same call id, as one that names none would have.
+            tab.run(&["s2 UserPromptSubmit", "s2 PreToolUse:queued"]).await;
+            assert!(tab.asks(why), "{why}: its own question");
+            tab.run(&["s2 Stop"]).await;
+            assert!(!tab.asks(why), "{why}: over with its turn");
+        }
+    }
+
+    /// Each state of the row a queued question was moved to, as what makes it: hooks of other sessions, or `reads` and the
+    /// harness the watcher reads. In a WSL tab hooks name the harness; in the others only the watcher does. In the last
+    /// ones the row followed the session that asked, before the other one came.
+    const MOVED_ROWS: [(bool, &[&str]); 21] = [
+        (false, &[]),
+        (false, &["reads claude"]),
+        (false, &["reads codex"]),
+        (false, &["c1 SessionStart", "c1 UserPromptSubmit"]),
+        (false, &["c1 SessionStart", "c1 SessionEnd"]),
+        (false, &["s2 SessionStart", "s2 UserPromptSubmit"]),
+        (false, &["reads codex", "s2 SessionStart", "s2 UserPromptSubmit"]),
+        (false, &["reads codex", "s2 SessionStart", "s2 SessionEnd"]),
+        (true, &[]),
+        // Named by an event that is no start, so nothing took the question's place.
+        (true, &["c1 PreToolUse"]),
+        (true, &["c1 SessionStart", "c1 UserPromptSubmit"]),
+        // Named, and dropped again.
+        (true, &["c1 PreToolUse", "c1 SessionEnd"]),
+        (
+            true,
+            &["c1 SessionStart", "c1 UserPromptSubmit", "c1 Stop", "c1 SessionEnd"],
+        ),
+        // Antigravity says no end, so the row goes on naming it.
+        (true, &["g1 PreInvocation", "g1 Stop"]),
+        (true, &["s2 SessionStart", "s2 UserPromptSubmit"]),
+        (
+            true,
+            &["s2 SessionStart", "s2 UserPromptSubmit", "s2 Stop", "s2 SessionEnd"],
+        ),
+        (true, &["s1 PreToolUse", "s2 SessionStart", "s2 UserPromptSubmit"]),
+        (true, &["s1 PreToolUse", "s2 SessionStart", "s2 SessionEnd"]),
+        (true, &["s1 PreToolUse", "c1 SessionStart", "c1 UserPromptSubmit"]),
+        (
+            false,
+            &[
+                "reads codex",
+                "s1 PreToolUse",
+                "s2 SessionStart",
+                "s2 UserPromptSubmit",
+                "s2 Stop",
+            ],
+        ),
+        (
+            false,
+            &["reads codex", "s1 PreToolUse", "s2 SessionStart", "s2 SessionEnd"],
+        ),
+    ];
+
+    /// #797: whatever harness the moved row names, or named and dropped, and whichever session it follows, the session that
+    /// asked ends its question, straight away or after it said that its turn goes on.
+    #[tokio::test]
+    async fn a_moved_question_ends_with_its_own_session_whatever_the_row_names() {
+        let tabs = [Moved::new(false).await, Moved::new(true).await];
+        for (wsl, steps) in MOVED_ROWS {
+            let tab = &tabs[usize::from(wsl)];
+            for over in ["UserPromptSubmit", "Stop", "Interrupt", "SessionStart", "SessionEnd"] {
+                for speaks in [true, false] {
+                    let why = format!("WSL: {wsl}, {steps:?}, speaks: {speaks}, {over}");
+                    tab.again().await;
+                    tab.run(steps).await;
+                    if speaks {
+                        tab.hook("s1", "PostToolUse").await;
+                        assert!(tab.asks(&why), "{why}: it goes on");
+                    }
+                    tab.hook("s1", over).await;
+                    assert!(!tab.asks(&why), "{why}");
+                    tab.hook("s1", "PreToolUse").await;
+                    assert!(!tab.asks(&why), "{why}: for good");
+                }
+            }
+        }
+    }
+
+    /// #797: nothing that another session sends ends it, the first one's own next word aside, in each of those rows: a
+    /// session that started hides it, and it is back.
+    #[tokio::test]
+    async fn no_other_sessions_event_ends_a_moved_question() {
+        let tabs = [Moved::new(false).await, Moved::new(true).await];
+        for (wsl, steps) in MOVED_ROWS {
+            let tab = &tabs[usize::from(wsl)];
+            for other in ["s2", "c1", "g1"] {
+                for name in ["PreToolUse", "Stop", "Interrupt", "SessionEnd"] {
+                    let why = format!("WSL: {wsl}, {steps:?}, {other} {name}");
+                    tab.again().await;
+                    tab.run(steps).await;
+                    tab.hook("s1", "PostToolUse").await;
+                    tab.hook(other, name).await;
+                    // Also where that one had the row, and its status went with it.
+                    assert!(tab.asks(&why), "{why}");
+                    tab.hook("s1", "PostToolUse").await;
+                    assert!(tab.asks(&why), "{why}: its turn goes on");
+                }
+            }
+        }
+    }
+
+    /// #797: the asking turn's permission request brings a hidden question back also where the row takes no request of it,
+    /// and the row then says the question at once.
+    #[tokio::test]
+    async fn a_moved_question_is_back_with_a_request_the_row_doesnt_take() {
+        for first in ["reads wsl.exe", "reads claude"] {
+            let tab = Moved::new(false).await;
+            tab.run(&[first, "s2 SessionStart"]).await;
+            assert!(!tab.asks(first), "{first}: hidden");
+            tab.hook("s1", "PermissionRequest").await;
+            assert!(tab.asks(first), "{first}");
+        }
+    }
+
+    /// #797: Codex CLI reports that the turn failed, which no hook says, on a row that names another harness: the question
+    /// is off the row at once, and off the guard with the next key, as on a row of its own. The other's report says nothing.
+    #[tokio::test]
+    async fn a_moved_question_is_over_once_its_harness_reports_so_whatever_the_row_names() {
+        for (wsl, steps) in MOVED_ROWS {
+            let tab = Moved::new(wsl).await;
+            tab.run(steps).await;
+            tab.hook("s1", "PostToolUse").await;
+            for (app, over) in [("claude-code", false), ("antigravity", false), ("codex", true)] {
+                let why = format!("WSL: {wsl}, {steps:?}, {app}");
+                // The last key is known by its millisecond.
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                for state in [crate::pty::ReportedState::Working, crate::pty::ReportedState::Error] {
+                    let report = crate::pty::StatusReport {
+                        state,
+                        kind: None,
+                        id: None,
+                        app: Some(app.into()),
+                    };
+                    tab.st.registry().status_reported("a", 7, report);
+                }
+                let shown = live_of(&tab.st) == Some(LiveState::NeedsQuestion);
+                assert_eq!(!shown, over, "{why}");
+                assert!(tab.st.registry().awaits_answer("a"), "{why}: a report opens nothing");
+                tab.st.registry().note_typed("a", crate::registry::Typed::Text);
+                assert_eq!(!tab.st.registry().awaits_answer("a"), over, "{why}");
+            }
+        }
+    }
+
+    /// #797: another session finished its turn on the row while the question showed before it. That turn counts as the
+    /// question goes with its own turn. The asker's next message ends the question too, but its turn goes on, so nothing is
+    /// counted then, nor with what the harness reports next.
+    #[tokio::test]
+    async fn a_turn_that_finished_behind_a_moved_question_counts_once_the_asking_turn_is_over() {
+        let tab = Moved::new(true).await;
+        let finished = || row_of(&tab.st).turns.finished;
+        let behind: [&[&str]; 2] = [
+            &["c1 PreToolUse", "c1 Stop"],
+            &["s2 SessionStart", "s2 UserPromptSubmit", "s1 PostToolUse", "s2 Stop"],
+        ];
+        for steps in behind {
+            for (over, counts) in [
+                ("Stop", 1),
+                ("Interrupt", 1),
+                ("SessionStart", 1),
+                ("SessionEnd", 1),
+                ("UserPromptSubmit", 0),
+            ] {
+                let why = format!("{steps:?}, {over}");
+                if over == "SessionStart" && steps[0] == "s2 SessionStart" {
+                    // It takes the row back from the other Codex CLI session, whose status goes, as on any row.
+                    continue;
+                }
+                tab.again().await;
+                tab.run(steps).await;
+                // Claude Code's Done is held for a moment.
+                tab.st.registry().settle_done(Reporter {
+                    generation: Some(7),
+                    ..Reporter::from("a")
+                });
+                assert!(tab.asks(&why), "{why}");
+                assert_eq!(finished(), 0, "{why}: behind the question");
+                tab.hook("s1", over).await;
+                assert_eq!(live_of(&tab.st), Some(LiveState::Done), "{why}");
+                assert_eq!(finished(), counts, "{why}");
+                let report = crate::pty::StatusReport {
+                    state: crate::pty::ReportedState::Working,
+                    kind: None,
+                    id: None,
+                    app: Some("codex".into()),
+                };
+                tab.st.registry().status_reported("a", 7, report);
+                tab.hook("s1", "PostToolUse").await;
+                assert_eq!(finished(), counts, "{why}: once");
+            }
+        }
+    }
+
+    /// #797: with a harness's live status switched off its question shows on no row, with a status under it or none, and no
+    /// question shows on the row of a harness whose own is off. StackADE's typing stays closed until the question is over.
+    #[tokio::test]
+    async fn a_moved_question_shows_nowhere_with_live_status_off_and_keeps_the_guard() {
+        const ALONE: &[&str] = &["c1 PreToolUse", "c1 SessionEnd", "s1 PreToolUse"];
+        let tab = Moved::new(true).await;
+        let switch_off = |harnesses: &[&str]| {
+            let off: Vec<String> = harnesses.iter().map(|h| h.to_string()).collect();
+            tab.st.0.settings.lock().unwrap().status_off = off.clone();
+            tab.st.registry().live_status_off(&off);
+        };
+        for (steps, off, next, says) in [
+            (ALONE, "codex", "s1 PostToolUse", None),
+            (&["c1 PreToolUse"], "codex", "s1 PostToolUse", Some(LiveState::Working)),
+            (ALONE, "claude", "c2 PreToolUse", Some(LiveState::NeedsQuestion)),
+            (&["c1 PreToolUse", "c1 SessionEnd"], "claude", "c2 PreToolUse", None),
+        ] {
+            let why = format!("{steps:?}, {off} off");
+            tab.again().await;
+            tab.run(steps).await;
+            assert!(tab.asks(&why), "{why}: before");
+            switch_off(&[off]);
+            tab.run(&[next]).await;
+            assert_eq!(live_of(&tab.st), says, "{why}");
+            assert!(tab.st.registry().awaits_answer("a"), "{why}: the guard");
+            switch_off(&[]);
+            assert!(tab.asks(&why), "{why}: on again");
+            switch_off(&[off]);
+            tab.run(&["s1 Stop"]).await;
+            assert!(!tab.st.registry().awaits_answer("a"), "{why}: over");
+            switch_off(&[]);
+        }
+    }
+
+    /// #797: a Restart ends it with the process it was asked in, whose late hooks bring nothing back.
+    #[tokio::test]
+    async fn a_moved_question_goes_with_a_restart() {
+        for wsl in [false, true] {
+            let tab = Moved::new(wsl).await;
+            tab.st.registry().begin_restart("a", None).unwrap();
+            assert!(!tab.st.registry().awaits_answer("a"), "{wsl}");
+            tab.run(&["s1 PostToolUse", "s1 PreToolUse:queued"]).await;
+            assert!(!tab.asks("the old process"), "{wsl}");
+        }
     }
 
     /// A reading that couldn't read the chain names the row's program from the typed line alone: it is never what a

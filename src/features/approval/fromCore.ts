@@ -52,7 +52,7 @@ export function toRequest(v: PermissionView, row: RowModel | undefined, now: num
 const WAITING = new Set(["needs-permission", "needs-question"]);
 
 /**
- * Everything that needs the person, oldest first: every held request, plus a one-liner for each session that is waiting with no
+ * Everything that needs the person, oldest first: every held request, plus an entry for each session that is waiting with no
  * held request (its CLI asks in its own terminal). This list is the needs-you count everywhere.
  */
 export function laneEntries(views: PermissionView[], rows: RowModel[], now: number, sendingTabs: ReadonlySet<string> = new Set()): ApprovalRequest[] {
@@ -72,6 +72,8 @@ export function laneEntries(views: PermissionView[], rows: RowModel[], now: numb
       state: { phase: "pending" },
       terminalOnly: true,
       asks: row.status === "needs-permission" ? "permission" : "question",
+      ...(row.commandEnded ? { commandEnded: true } : {}),
+      ...(row.signIn ? { signIn: true } : {}),
     });
   }
   // Array.sort is stable, so equal waits keep the core's order.

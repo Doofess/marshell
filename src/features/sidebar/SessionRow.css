@@ -3,6 +3,10 @@
   --signal: var(--agent-signal, var(--accent));
   --signal-tint: color-mix(in oklch, var(--signal) 12%, transparent);
   --signal-flash: color-mix(in oklch, var(--signal) 24%, transparent);
+  /* The two ends of a calling row's pulse (#801, motion.css): the tint's own strength at the top, so the fill never passes 12%.
+     Mixed with the row's own background and so opaque: a translucent pulse flickered. */
+  --pulse-low: color-mix(in srgb, var(--signal) var(--pulse-faint), var(--bg-frame));
+  --pulse-high: color-mix(in srgb, var(--signal) 12%, var(--bg-frame));
   position: relative;
   display: grid;
   align-content: center;
@@ -43,9 +47,11 @@
 
 /*
  * Blocked rows (needs you, error) stand out from the rest with a stronger tint and the reason line in full-contrast
- * text. The edge keeps only the brand stripe; the status glyph at the right is the signal. Colour is never the only
- * cue: the glyph shape and the phrase say it too.
+ * text. A row that calls the person (data-calls: it needs them, or its Done is unread) takes the same tint and pulses it
+ * (motion.css); the steady tint here is what reduced motion, a muted tab and a selected shell tab keep. A Done's words keep
+ * their colour. Colour is never the only cue: the phrase says it too (an error and a Done have their glyphs).
  */
+.session-row[data-calls],
 .session-row[data-blocked] {
   --row-2: var(--raised, var(--text-2));
   --row-3: var(--raised, var(--text-2));
@@ -55,9 +61,11 @@
   color: var(--text-1);
 }
 
+/* The wash has a name of its own so that a pulsing row, whose fill is a background image too (motion.css), keeps it on top. */
 @media (hover: hover) and (pointer: fine) {
   .session-row:hover {
-    background-image: linear-gradient(var(--hover), var(--hover));
+    --hover-wash: linear-gradient(var(--hover), var(--hover));
+    background-image: var(--hover-wash);
   }
 }
 
@@ -186,10 +194,6 @@
 .session-row__time {
   color: var(--row-2, var(--text-2));
   font-size: var(--text-11);
-}
-.session-row[data-needs-you] .session-row__time {
-  color: var(--text-1);
-  font-weight: 500;
 }
 
 /* Line 2 starts under the name: the model (never cut), then the live status phrase, which is. */
@@ -457,6 +461,12 @@
   .session-row__unread {
     forced-color-adjust: none;
     background: CanvasText;
+  }
+  /* Fills and the pulse are dropped here, so a calling row takes a steady bar: a border, which needs no background, and wider
+     than the outlines of a selected and a focused row, which lie over the row's first pixels. */
+  .session-row[data-calls] .session-row__stripe {
+    inline-size: 0;
+    border-inline-start: 6px solid CanvasText;
   }
   /* Fills are dropped here, so the button keeps a visible edge in a system colour while it shows. */
   .session-row[aria-selected="true"] .session-row__review,

@@ -12,4 +12,9 @@ visible_tabs: Array<string>,
  * The terminal the main area draws, whatever its scroll and whether the window has focus. None while a hiding view
  * covers the main area. An app from before it sends none.
  */
-main_tab: string | null, };
+main_tab: string | null, 
+/**
+ * The selected terminal, also while a hiding view covers the main area, where `main_tab` is None (#800): what a
+ * command's end goes by, and nothing else. An app that doesn't say sends none, and `main_tab` then stands for it.
+ */
+selected_tab?: string, };

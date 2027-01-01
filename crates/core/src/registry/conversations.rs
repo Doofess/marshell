@@ -329,6 +329,7 @@ impl State {
         }
         match report.ran() {
             Some((agent, id, starts)) => {
+                panel.command_end.harness_runs();
                 if resumes {
                     // As in a tab no watcher reads: no reading of the panel comes to confirm it.
                     panel.resumes(agent, id, false);
@@ -339,6 +340,9 @@ impl State {
                     panel.note_behind(agent, id, watched);
                 }
                 panel.conversation_reported(agent, id, starts);
+                if starts {
+                    panel.another_session(agent, id);
+                }
                 if let Some(id) = id.filter(|_| starts) {
                     self.conversation_moved_to(by.tab_id, agent, id);
                 }
@@ -358,12 +362,18 @@ impl State {
         let Some(panel) = self.panel_by_mut(by) else {
             return;
         };
+        // It has no row to say it in: only what runs is kept, for the tab the shell may become (`Registry::adopt`).
+        panel.command_ends(mark);
         match mark {
             Mark::Executed => {
+                panel.drop_reports();
                 panel.executed_seen = true;
                 panel.info.command = CommandState::Running;
             }
             Mark::Finished(_) | Mark::PromptStart => {
+                panel.asked.asker_gone();
+                panel.joined.plan.forget();
+                panel.drop_reports();
                 panel.back_at_the_prompt();
                 panel.unreadable_left();
                 panel.info.command = CommandState::Prompt {
@@ -512,6 +522,7 @@ mod tests {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         };
         reg.mark("a", mark, &view);
     }
