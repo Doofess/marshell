@@ -355,8 +355,8 @@ mod tests {
             ],
             "ten minutes back",
         );
-        // What came while the window was in front says nothing, also after a small step back (#810).
-        sounds_after_leaving(&[(43, 1_001_000, Done, 996_000, &[])], "two seconds back");
+        // A small step back still tells what came long enough before the window was left from what comes now (#810).
+        sounds_after_leaving(&[(43, 1_000_000, Done, 996_000, &[])], "three seconds back");
     }
 
     /// Set forward it hides nothing and tells nothing again.
