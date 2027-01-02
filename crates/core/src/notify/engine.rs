@@ -567,8 +567,9 @@ impl Engine {
         };
         match cat {
             Cat::NeedsYou => tab.wait.as_ref().is_some_and(|wait| wait.is_of(entry)),
-            // The person's Done also stands where a turn that background work brought ended after it, which says nothing.
-            Cat::Done => live.state == LiveState::Done && (live.since_ms == entry.since_ms || live.woken),
+            // Guard: the person's Done is always told (#472). Background work may have the tab busy again, or have ended a
+            // turn after it, which says nothing itself. Only a newer Done of the person's stands in its place.
+            Cat::Done => live.state != LiveState::Done || live.woken || live.since_ms == entry.since_ms,
             Cat::Error => live.state == LiveState::Error && live.since_ms == entry.since_ms,
             Cat::Stopped => false,
         }
@@ -1629,6 +1630,45 @@ mod tests {
         assert_eq!(banner(&req).body, "app · s1 and app · s2");
     }
 
+    /// #472: a person's Done that waits for its banner is told also where its tab is busy again by then: background work
+    /// may have woken it, and that turn's own Done says nothing, so this is the only telling.
+    #[test]
+    fn a_collected_done_is_told_where_its_tab_is_busy_again_when_the_window_ends() {
+        for busy in [working(2, 7), question(2, 7)] {
+            let mut h = H::new();
+            h.obs(0.0, vec![working(1, 1), working(2, 1)], &[]);
+            assert_eq!(h.obs(60.0, vec![done(1, 5), working(2, 1)], &[]).len(), 1);
+            assert!(h.obs(61.0, vec![done(1, 5), done(2, 6)], &[]).is_empty());
+            h.obs(62.0, vec![done(1, 5), busy], &[]);
+            let req = only(h.tick(64.0));
+            assert_eq!(banner(&req).title, "2 terminals are done");
+            assert_eq!(banner(&req).body, "app · s1 and app · s2");
+            assert!(h.obs(70.0, vec![done(1, 5), woken(2, 8)], &[]).is_empty());
+        }
+    }
+
+    /// #472: one answer, one telling. A newer Done of the person's is told in place of the one that waited, and a visit to
+    /// the window leaves it untold.
+    #[test]
+    fn a_collected_done_gives_way_to_a_newer_one_and_to_a_visit() {
+        let collected = || {
+            let mut h = H::new();
+            h.obs(0.0, vec![working(1, 1), working(2, 1)], &[]);
+            assert_eq!(h.obs(60.0, vec![done(1, 5), working(2, 1)], &[]).len(), 1);
+            assert!(h.obs(61.0, vec![done(1, 5), done(2, 6)], &[]).is_empty());
+            h
+        };
+        let mut h = collected();
+        let req = only(h.obs(64.0, vec![done(1, 5), done(2, 8)], &[]));
+        assert_eq!(banner(&req).title, "s2 is done");
+
+        let mut h = collected();
+        h.view(62.0, true, &[]);
+        h.leave(63.0, 100);
+        assert!(h.obs(63.5, vec![done(1, 5), working(2, 101)], &[]).is_empty());
+        assert!(h.tick(64.0).is_empty());
+    }
+
     /// #472: a Done that background work brought is handled once: the next looks, a visit to the window and a pause say
     /// nothing of it. The person's next turn is told as ever.
     #[test]
@@ -1669,6 +1709,8 @@ mod tests {
             assert_eq!(h.obs(90.0, vec![working(1, 9)], &[]).len(), 1);
         }
     }
+
+    /// #796: of two requests open at once the second, told as it came, shows again once the first one's prompt is over.
     #[test]
     fn a_wait_that_shows_again_is_reminded_of_and_not_told_again() {
         let mut h = H::new();
