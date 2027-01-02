@@ -26,7 +26,7 @@ use super::question::{Asked, Said};
 use super::reported_end::End;
 use super::{Entry, Registry, Reporter, ViewSource, turns};
 use crate::agents::antigravity;
-use crate::agents::claude::turns::{Prompt, Turns};
+use crate::agents::claude::turns::Turns;
 use crate::agents::common::{TurnEnd, WAITING_PHRASE, WORKING, blank, fingerprint};
 use crate::pty::{BlockedKind, ReportedState, StatusReport};
 use serde_json::Value;
@@ -54,7 +54,7 @@ pub(super) struct Joined {
     /// The hook of the turn's message has come.
     message: bool,
     /// The last thing the row said beside a wait: a turn that shows again once a wait is over was counted before.
-    counted: Option<(LiveState, u64)>,
+    pub(super) counted: Option<(LiveState, u64)>,
     /// The permission requests the hooks told of whose prompt isn't over, as far as is known, the oldest first. Apart from
     /// `Entry::asked`, which an answer key empties though it answers the one that shows only.
     queue: Vec<Asked>,
@@ -72,6 +72,9 @@ pub(super) struct Joined {
     pub(super) turns: Turns,
     /// What Antigravity has at work, and what its last `Stop` left there (#813).
     pub(super) agy_turns: antigravity::turns::Turns,
+    /// When the time last started after which the wait for subagents ends (`Registry::time_subagent_wait`), by which its timer
+    /// is known: one that an earlier wait left behind says nothing of this one.
+    pub(super) timed: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -631,18 +634,27 @@ impl Registry {
     /// Hook event `body` arrived at `now_ms`, which had `prompt`, the person's words or the harness's own. What it says of
     /// the turn that it ends, where it is a main `Stop` (#813, `claude::turns`, `antigravity::turns`). Call it for each
     /// event, in the order they came: before the fold, which waits for the harness's version. Of the prompt no text is kept.
+    /// A subagent of Antigravity that the row waits for no more, and that works on, has it wait again here, since its events
+    /// fold into nothing.
     pub fn turn_end(&self, by: Reporter<'_>, body: &Value, prompt: Option<&str>, now_ms: u64) -> TurnEnd {
         let mut state = self.state.lock().unwrap();
         match by.agent {
             Some("claude") => state.folding_mut(by).map(|entry| TurnEnd {
-                woken: entry.joined.turns.hear(body, prompt.map(Prompt::of), now_ms),
+                woken: entry.joined.turns.hear(body, prompt, now_ms),
                 ..TurnEnd::default()
             }),
             Some("antigravity") => {
                 // A subagent's events are of a conversation below the tab's, and count here as the tab's own do.
                 let session = antigravity::turns::main_conversation(body).or(by.session);
                 let entry = state.folding_mut(Reporter { session, ..by });
-                entry.map(|entry| entry.joined.agy_turns.hear(body, prompt.map(fingerprint)))
+                let heard = entry.map(|entry| {
+                    let end = entry.joined.agy_turns.hear(body, prompt.map(fingerprint));
+                    (end, entry.subagent_works_after_all(now_ms))
+                });
+                if heard.is_some_and(|(_, changed)| changed) {
+                    self.tx.send_replace(state.snapshot());
+                }
+                heard.map(|(end, _)| end)
             }
             // Codex CLI starts no turn by itself but for its `/goal`, which is the person's.
             _ => None,

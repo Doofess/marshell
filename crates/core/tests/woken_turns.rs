@@ -7,7 +7,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, header};
 use serde_json::{Value, json};
-use stackade_core::registry::Relaunch;
+use stackade_core::registry::{Relaunch, Reporter};
 use stackade_core::server::{AppState, router};
 use stackade_protocol::api::{LiveState, LiveStatus, ShellFamily};
 use std::time::Duration;
@@ -87,6 +87,15 @@ impl Tab {
             }
         }
         ends
+    }
+
+    /// Its status once it is Done, or after ten seconds.
+    async fn done(&self) -> LiveStatus {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while self.live().state != LiveState::Done && std::time::Instant::now() < deadline {
+            tokio::time::sleep(SETTLE).await;
+        }
+        self.live()
     }
 
     fn live(&self) -> LiveStatus {
@@ -334,11 +343,7 @@ async fn the_done_of_a_subagent_that_ended_without_a_word_is_woken() {
         "hook_event_name": "SubagentStop", "session_id": "00000000-0000-4000-8000-000000000001", "agent_id": task["id"],
     }))
     .await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while tab.live().state != LiveState::Done && std::time::Instant::now() < deadline {
-        tokio::time::sleep(SETTLE).await;
-    }
-    let live = tab.live();
+    let live = tab.done().await;
     assert_eq!((live.state, live.woken), (LiveState::Done, true));
     // What comes a minute after each end keeps it, and the next turn has none.
     tab.sends(
@@ -349,6 +354,28 @@ async fn the_done_of_a_subagent_that_ended_without_a_word_is_woken() {
     assert!(tab.live().woken);
     tab.sends(&recorded("UserPromptSubmit-typed", 5)).await;
     assert!(!tab.live().woken);
+}
+
+/// That end comes a while after the wait it is of began to end, and the time of one that went on ends no later one.
+#[tokio::test(start_paused = true)]
+async fn the_time_of_a_wait_that_is_over_ends_no_later_one() {
+    let tab = Tab::open();
+    let waits = hands_over(2);
+    let [wakes, again] = [
+        recorded("UserPromptSubmit-woken-subagent", 3),
+        recorded("Stop-woken-subagent-runs", 3),
+    ];
+    for body in [&waits[0], &waits[1], &subagent_ends(&waits[1])] {
+        tab.sends(body).await;
+    }
+    tokio::time::sleep(SUBAGENT_WAIT * 2 / 3).await;
+    for body in [&wakes, &again, &subagent_ends(&again)] {
+        tab.sends(body).await;
+    }
+    tokio::time::sleep(SUBAGENT_WAIT * 2 / 3).await;
+    assert_eq!(tab.live().state, LiveState::Working, "the first one's time");
+    tokio::time::sleep(SUBAGENT_WAIT / 2).await;
+    assert_eq!(tab.live().state, LiveState::Done, "its own");
 }
 
 /// A message typed while a woken turn runs is one the person waits for.
@@ -379,6 +406,140 @@ fn subagent_ends(stop: &Value) -> Value {
     })
 }
 
+/// What a woken turn asked and the person answered: they wait for what comes next. The turn keeps the id that background work
+/// gave it.
+#[tokio::test]
+async fn an_answer_in_a_woken_turn_makes_its_done_the_persons() {
+    for name in ["PostToolUse-woken-question", "PostToolUse-plan"] {
+        let answered = recorded(name, 3);
+        let other_tool = with(answered.clone(), "tool_name", json!("Bash"));
+        let subagents = with(answered.clone(), "agent_id", json!("a1"));
+        for (case, event, done) in [
+            ("answered", &answered, PERSONS),
+            ("another tool", &other_tool, WOKEN),
+            ("a subagent's", &subagents, WOKEN),
+        ] {
+            let [start, stop] = woken_by("woken-subagent", 3);
+            let turn = [start, event.clone(), stop];
+            let next = woken_by("woken-shell", 4);
+            let turns = [&hands_over(2)[..], &turn, &next].concat();
+            check(&format!("{name}, {case}"), &turns, &[None, done, WOKEN]).await;
+        }
+        // Nothing but the wait before it said whose turn it was.
+        let unknown = [recorded(name, 9), recorded("Stop-woken-last", 9)];
+        let turns = [&hands_over(2)[..], &unknown].concat();
+        check(&format!("{name}, no prompt"), &turns, &[None, PERSONS]).await;
+    }
+}
+
+/// What ends the wait for a subagent without a `Stop` leaves nothing of it: a turn that nothing is known of, a line run with
+/// `!`, is the person's. A notification still marks its own.
+#[tokio::test]
+async fn a_wait_that_ended_with_no_stop_marks_no_later_done() {
+    let mut failed = recorded("Interrupt-woken", 3);
+    failed["hook_event_name"] = json!("StopFailure");
+    failed["error"] = json!("rate_limit");
+    let waits = hands_over(2);
+    let wakes = recorded("UserPromptSubmit-woken-subagent", 3);
+    let silent = recorded("Stop-woken-last", 9);
+    for (case, ends) in [
+        ("Esc", vec![wakes.clone(), recorded("Interrupt-woken", 3)]),
+        ("an API error", vec![wakes, failed]),
+        ("StackADE's own end", vec![subagent_ends(&waits[1])]),
+    ] {
+        for (next, done) in [
+            (vec![silent.clone()], PERSONS),
+            (woken_by("woken-shell", 4).to_vec(), WOKEN),
+        ] {
+            let tab = Tab::open();
+            tab.ends(&waits).await;
+            tab.ends(&ends).await;
+            if case == "StackADE's own end" {
+                let live = tab.done().await;
+                assert_eq!((live.state, live.woken), (LiveState::Done, true), "{case}");
+            }
+            assert_eq!(tab.ends(&next).await, [done], "{case}");
+        }
+    }
+}
+
+/// Claude Code lists a long scheduled prompt by its first 1000 characters and how many more it had, and sends the whole of
+/// it.
+#[tokio::test]
+async fn a_scheduled_prompt_that_its_list_cut_short_is_known_by_its_beginning_and_its_length() {
+    let beginning = "é".repeat(1000);
+    let whole = format!("{beginning}{}", "and so on ".repeat(5));
+    let cut = format!("{beginning}… [+50 chars]");
+    let (short, as_long) = ("… [+15 chars]".to_string(), "reply only tick".to_string());
+    let sends = |listed: &str, sent: &str| {
+        let mut stop = recorded("Stop-one-shot-scheduled", 2);
+        stop["session_crons"][0]["prompt"] = json!(listed);
+        let [start, end] = woken_by("scheduled", 3);
+        let start = with(start, "prompt", json!(sent));
+        vec![recorded("UserPromptSubmit-typed", 2), stop, start, end]
+    };
+    for (case, listed, sent, done) in [
+        ("the whole of it", &cut, &whole, WOKEN),
+        ("longer", &cut, &format!("{whole}."), PERSONS),
+        ("only its beginning", &cut, &beginning, PERSONS),
+        ("another beginning", &cut, &whole.replacen('é', "e", 1), PERSONS),
+        ("one that ends like a cut one", &cut, &cut, WOKEN),
+        ("no number", &format!("{beginning}… [+ chars]"), &whole, PERSONS),
+        ("a whole one that ends like that", &short, &as_long, PERSONS),
+    ] {
+        check(case, &sends(listed, sent), &[PERSONS, done]).await;
+    }
+}
+
+/// A one-shot due on a full or a half hour may be sent up to 90 seconds early, as Claude Code's docs say; no other prompt is.
+#[test]
+fn a_one_shot_due_on_a_full_or_half_hour_may_come_early() {
+    const MIN: u64 = 60_000;
+    /// A full hour, in each time zone but those a quarter of an hour off.
+    const HOUR: u64 = 1_798_837_200_000;
+    let [_, stop] = typed(2);
+    let words = "reply only tick";
+    let (once, again) = (json!(false), json!(true));
+    for (schedule, due_ms, recurring, early_ms, woken) in [
+        ("0 23 1 1 *", HOUR, &once, 90_000, true),
+        ("30 23 1 1 *", HOUR + 30 * MIN, &once, 90_000, true),
+        ("0 23 1 1 *", HOUR, &once, 90_001, false),
+        ("0 23 * * *", HOUR, &again, 90_000, false),
+        ("0 23 1 1 *", HOUR, &Value::Null, 90_000, false),
+        ("1 23 1 1 *", HOUR + MIN, &once, 1, false),
+        // In Nepal's time.
+        ("0 4 2 1 *", HOUR + 15 * MIN, &once, 90_000, true),
+        ("15 23 1 1 *", HOUR + 15 * MIN, &once, 90_000, false),
+        // The shift is in the time already.
+        ("0 23 1 1 *", HOUR - 70_000, &once, 1, false),
+    ] {
+        let case = format!("{schedule} {due_ms} {recurring} {early_ms}");
+        let tab = Tab::open();
+        let session = stop["session_id"].as_str();
+        let by = Reporter {
+            agent: Some("claude"),
+            session,
+            ..Reporter::from("a")
+        };
+        let ends = |turn: u8, prompt: &str, at_ms: u64| {
+            let [start, _] = typed(turn);
+            let mut stop = recorded("Stop-one-shot-scheduled", turn);
+            let cron = &mut stop["session_crons"][0];
+            cron["schedule"] = json!(schedule);
+            cron["recurring"] = recurring.clone();
+            cron["next_fire_at"] = json!(due_ms);
+            let registry = tab.st.registry();
+            registry.turn_end(by, &start, Some(prompt), at_ms);
+            registry.turn_end(by, &stop, None, at_ms).woken
+        };
+        assert!(!ends(2, "tick at eleven", due_ms - 10 * MIN), "{case}");
+        assert_eq!(ends(3, words, due_ms - early_ms), woken, "{case}");
+        if woken {
+            assert!(!ends(4, words, due_ms), "{case}: used up");
+        }
+    }
+}
+
 /// More than one message may wait behind a turn. Each runs as a turn of its own with no prompt's event, and the Done of each
 /// is the person's, whichever of the turns hands over to a subagent and whoever ends that wait.
 #[tokio::test]
@@ -406,8 +567,7 @@ async fn each_message_that_waited_behind_a_turn_has_the_persons_done() {
         let tab = Tab::open();
         tab.ends(&turns).await;
         tab.sends(&subagent_ends(turns.last().unwrap())).await;
-        tab.st.registry().settle_subagent_wait("a");
-        let live = tab.live();
+        let live = tab.done().await;
         assert_eq!((live.state, Some(live.woken)), (LiveState::Done, done), "{case}");
     }
 }
@@ -451,8 +611,7 @@ async fn a_done_of_the_persons_that_background_work_cut_off_goes_to_the_next_one
     let waits = chained();
     assert_eq!(shown(&tab, &[typed(2), waits.clone()].concat()).await, None);
     tab.sends(&subagent_ends(&waits[1])).await;
-    tab.st.registry().settle_subagent_wait("a");
-    let live = tab.live();
+    let live = tab.done().await;
     assert_eq!(
         (live.state, live.woken),
         (LiveState::Done, false),

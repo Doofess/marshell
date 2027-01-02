@@ -8,6 +8,8 @@
 //!   What the work wakes starts like a message does, with `invocationNum` 0 and the words of the last one
 //!   (`lastUserInput`). So an Enter typed in the tab counts as a message, whatever it was for, and so do other words.
 //! - **A message forgets the subagents,** since one may be gone with no `Stop`.
+//! - **A subagent that was refused** sends nothing more, and its parent isn't woken (recorded 2027-01-02). So after an answer
+//!   the row waits for a subagent only once that one has spoken again, and where none does the Done is the parent's.
 //!
 //! Whatever isn't known is the person's Done: one told too often is the smaller mistake.
 
@@ -25,9 +27,18 @@ pub struct Turns {
     left: bool,
     /// Enter was typed since the turn's first hook, which comes after the one that sent its message.
     typed: bool,
-    /// The conversations of the subagents that have started and not ended, as far as is known since the last message: one that
-    /// the person said no to may send no `Stop`.
-    subagents: Vec<String>,
+    /// The subagents that have started and not ended, as far as is known since the last message: one that the person said no
+    /// to may send no `Stop`.
+    subagents: Vec<Subagent>,
+    /// StackADE ended the wait for them itself, and nothing came since.
+    given_up: bool,
+}
+
+#[derive(Debug)]
+struct Subagent {
+    conversation: String,
+    /// It sent nothing since an answer, which may have been a no to it: then it never will.
+    silent: bool,
 }
 
 impl Turns {
@@ -59,6 +70,7 @@ impl Turns {
         if event != Some("Stop") {
             return TurnEnd::default();
         }
+        self.given_up = false;
         let woken = self.left;
         self.left = still_works(body) && !std::mem::take(&mut self.typed);
         if !still_works(body) {
@@ -76,12 +88,14 @@ impl Turns {
             return;
         };
         match event {
-            Some("SessionStart" | "PreInvocation" | "PreToolUse" | "PostToolUse")
-                if !self.subagents.iter().any(|known| known == id) =>
-            {
-                self.subagents.push(id.to_string());
+            Some("SessionStart" | "PreInvocation" | "PreToolUse" | "PostToolUse") => {
+                self.subagents.retain(|known| known.conversation != id);
+                self.subagents.push(Subagent {
+                    conversation: id.to_string(),
+                    silent: false,
+                });
             }
-            Some("Stop") => self.subagents.retain(|known| known != id),
+            Some("Stop") => self.subagents.retain(|known| known.conversation != id),
             _ => {}
         }
     }
@@ -96,16 +110,41 @@ impl Turns {
         }
     }
 
+    /// The person may have answered what Antigravity asked, with any key. Which subagent asked it nothing tells, and one that
+    /// was refused is gone without a word, so each has to speak again to count as working.
+    pub fn answered(&mut self) {
+        for subagent in &mut self.subagents {
+            subagent.silent = true;
+        }
+    }
+
     /// What the last `Stop` left is over, or the turn that it woke: by Antigravity's own report, or since the person sent a
     /// message. A subagent that works on all the same says so with its next event.
     pub fn over(&mut self) {
         self.left = false;
+        self.given_up = false;
         self.subagents.clear();
     }
 
-    /// Whether no subagent is known to work.
+    /// StackADE ends the wait for the subagents itself. Whether one may have been refused: then the Done is their parent's.
+    pub fn give_up(&mut self) -> bool {
+        self.given_up = true;
+        !self.subagents.is_empty()
+    }
+
+    /// Whether a subagent has spoken since StackADE gave them up, which is news once.
+    pub fn works_after_all(&mut self) -> bool {
+        self.given_up && !self.none_works() && std::mem::take(&mut self.given_up)
+    }
+
+    /// Whether a subagent has started and not ended, silent or not.
+    pub fn has_subagents(&self) -> bool {
+        !self.subagents.is_empty()
+    }
+
+    /// Whether no subagent is known to work: none is left, or none has spoken since an answer.
     pub fn none_works(&self) -> bool {
-        self.subagents.is_empty()
+        self.subagents.iter().all(|subagent| subagent.silent)
     }
 
     /// Whether what the last `Stop` left at work goes on, with no message since: an end that no `Stop` tells of is that

@@ -369,7 +369,8 @@ struct Inner {
     context_budget: Duration,
     /// How long a Working agent can go without a hook event before it reads Stuck.
     stuck_quiet: Duration,
-    /// How long to wait for Claude to resume after its last background subagent stops.
+    /// How long Claude Code or Antigravity may say nothing after its last background subagent stops, or in Antigravity after
+    /// an answer that may have refused one, before the row's wait for subagents ends.
     subagent_wait: Duration,
     /// How long a Stop is held before the row reads Done.
     done_settle: Duration,
@@ -519,7 +520,7 @@ fn before_default_folder_check(_dir: &Path) {
     }
 }
 
-/// How long to wait for Claude to resume after its last background subagent stops.
+/// How long Claude Code or Antigravity may say nothing before the row's wait for subagents ends (`Inner::subagent_wait`).
 pub const DEFAULT_SUBAGENT_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a Stop is held before the row reads Done, so a turn that resumes at once never shows it.
@@ -1548,7 +1549,9 @@ impl AppState {
     pub fn typed_in_terminal(&self, tab: &str, bytes: &[u8]) {
         if let Some(typed) = reports::typed(bytes) {
             self.holds().release_tab(tab);
-            self.registry().note_typed(tab, typed);
+            if self.registry().note_typed(tab, typed) {
+                hook::end_wait_later(self, tab.into());
+            }
         }
     }
     pub fn origin_allowed(&self, origin: &str) -> bool {

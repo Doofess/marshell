@@ -412,14 +412,14 @@ impl Tab {
             if let Some(said) = step.strip_prefix("> ") {
                 self.report(said);
             } else if let Some(key) = step.strip_prefix("key ") {
-                let key = match key {
-                    "Enter" => Typed::Answer,
-                    "Esc" => Typed::Esc,
-                    "1" => Typed::Digit,
-                    "y" => Typed::Text,
+                let key: &[u8] = match key {
+                    "Enter" => b"\r",
+                    "Esc" => b"\x1b",
+                    "Down" => b"\x1b[B",
+                    "1" | "y" => key.as_bytes(),
                     other => panic!("no key {other}"),
                 };
-                self.st.registry().note_typed(&self.id, key);
+                self.st.typed_in_terminal(&self.id, key);
             } else if let Some(line) = step.strip_prefix("line ") {
                 self.post("statusline", agy_line(line, &self.conversation)).await;
             } else if let Some(name) = step.strip_prefix("rec ") {
@@ -3301,15 +3301,172 @@ async fn a_message_forgets_a_subagent_of_antigravity_that_is_gone() {
     }
 }
 
+/// Nothing comes for well past the time after which StackADE ends the wait for subagents here.
+async fn goes_on(tab: &mut Tab) {
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    tab.look();
+}
+
+/// The body with which a recorded subagent ended, in what is left of the case.
+fn subagents_end(tab: &Tab) -> Value {
+    let ends = |body: &&Value| body["hookEventName"] == "Stop" && body["conversationId"] != body["rootConversationId"];
+    tab.case.iter().find(ends).expect("the subagent's end").clone()
+}
+
+/// The event `name` of another subagent than the recorded one, whose end is `ended`.
+fn another_subagents(ended: &Value, name: &str) -> Value {
+    let mut body = ended.clone();
+    body["conversationId"] = json!("00000000-0000-4000-8000-000000000009");
+    body["hook_event_name"] = json!(name);
+    body
+}
+
+/// #813: the time after which that wait ends is its own: one that an earlier wait left behind ends no later one.
+#[tokio::test]
+async fn the_time_of_a_wait_for_antigravitys_subagent_ends_no_later_one() {
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+    let (ended, mut stop) = (subagents_end(&tab), tab.case.back().unwrap().clone());
+    stop["fullyIdle"] = json!(false);
+    let mut woken = stop.clone();
+    woken["hook_event_name"] = json!("PreInvocation");
+    woken["invocationNum"] = json!(0);
+    tokio::time::pause();
+    tab.post("event", ended.clone()).await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    tab.post("event", woken).await;
+    tab.post("event", another_subagents(&ended, "SessionStart")).await;
+    tab.post("event", stop).await;
+    tab.post("event", another_subagents(&ended, "Stop")).await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(tab.says(), waiting_for_subagents(), "the first one's time");
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(tab.live().state, LiveState::Done, "its own");
+}
+
+/// #813: a subagent that the person said no to may send nothing more, and its parent isn't woken: recorded beside a command
+/// that runs on, where the report says `working` again
+/// (`docs/research/2027-01-02-subagent-sounds-live-check.md`). After an answer in which nothing more comes the row is Done,
+/// and that one is its parent's, told as ever. A yes looks the same while the subagent's command says nothing, so the row
+/// waits again with its next event.
+#[tokio::test]
+async fn a_refused_subagent_of_antigravity_leaves_its_parents_done() {
+    for (reports, key) in [
+        (true, "key Enter"),
+        (true, "key Esc"),
+        (true, "key 1"),
+        (true, "key y"),
+        (false, "key Enter"),
+    ] {
+        let why = format!("{reports} {key}");
+        let (asks, answered) = if reports {
+            ("> blocked permission", "> working")
+        } else {
+            ("line pending", "line idle")
+        };
+        let mut tab = Tab::open("antigravity").await;
+        tab.plays("1.6.7/subagent-permission")
+            .run(&SUBAGENT_RUNS[usize::from(!reports)..])
+            .await
+            .run(&[asks, "key Down"])
+            .await;
+        goes_on(&mut tab).await;
+        assert!(tab.closed() && tab.live().state != LiveState::Done, "{why}: unanswered");
+        tab.run(&[key, answered]).await;
+        goes_on(&mut tab).await;
+        let done = tab.live();
+        assert_eq!((done.state, done.woken), (LiveState::Done, false), "{why}");
+        assert_eq!((tab.told().1, tab.unread()), (1, 1), "{why}");
+        // It asks once more, and the no gives the row the Done that was told.
+        if reports {
+            tab.run(&[asks, "later", "> idle"]).await;
+            assert_eq!((tab.live(), tab.told().1, tab.unread()), (done, 1, 1), "{why}");
+            continue;
+        }
+        // It was a yes, and its command is over.
+        for event in &SUBAGENT_ENDS[..5] {
+            tab.run(&[event]).await;
+            assert_eq!(tab.says(), waiting_for_subagents(), "{why} {event}");
+        }
+        goes_on(&mut tab).await;
+        assert_eq!(tab.says(), waiting_for_subagents(), "{why}: it works");
+        tab.run(&SUBAGENT_ENDS[5..]).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{why}");
+    }
+}
+
+/// #813: which subagent an answer was for nothing tells. One that goes on says so, and once it has ended too, the one that
+/// was refused keeps the row waiting no more.
+#[tokio::test]
+async fn a_refused_subagent_of_antigravity_ends_the_wait_once_the_other_one_has() {
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+    let ended = subagents_end(&tab);
+    tab.post("event", another_subagents(&ended, "SessionStart")).await;
+    tab.run(&["> blocked permission", "key Enter"]).await;
+    tab.post("event", another_subagents(&ended, "PostToolUse")).await;
+    tab.run(&["> working"]).await;
+    goes_on(&mut tab).await;
+    assert_eq!(tab.says(), waiting_for_subagents(), "the other one works");
+    tab.post("event", another_subagents(&ended, "Stop")).await;
+    goes_on(&mut tab).await;
+    let done = tab.live();
+    assert_eq!((done.state, done.woken), (LiveState::Done, false));
+    assert_eq!((tab.told().1, tab.unread()), (1, 1));
+}
+
+/// #813: the same where the no comes before the parent's `Stop`, which counts the refused one as at work.
+#[tokio::test]
+async fn a_subagent_of_antigravity_refused_in_its_parents_turn_ends_the_wait_too() {
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS[..11]).await;
+    tab.run(&["> blocked permission", "key Esc", "> working", "rec Stop"])
+        .await;
+    goes_on(&mut tab).await;
+    let done = tab.live();
+    assert_eq!((done.state, done.woken), (LiveState::Done, false));
+    assert_eq!((tab.told().1, tab.unread()), (1, 1));
+}
+
+/// #813: the parent's Done was told after a first no. A second one, beside a command that runs on, gives the row that Done
+/// again and tells nothing.
+#[tokio::test]
+async fn a_second_no_to_antigravitys_subagent_tells_its_parents_done_no_second_time() {
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+    tab.run(&["> blocked permission", "later", "> idle"]).await;
+    let done = tab.live();
+    assert_eq!((done.state, tab.told().1), (LiveState::Done, 1));
+    let works = tab.case[0].clone();
+    tab.run(&["> blocked permission"]).await;
+    tab.post("event", works).await;
+    tab.run(&["key Enter", "> working"]).await;
+    assert_eq!(tab.says(), waiting_for_subagents());
+    goes_on(&mut tab).await;
+    assert_eq!((tab.live(), tab.told().1, tab.unread()), (done, 1, 1));
+}
+
+/// #813: an Enter with nothing asked, as far as anything tells, forgets the subagents, and the time starts then too. What one
+/// of them does after that Done has the row wait again.
+#[tokio::test]
+async fn an_enter_that_forgets_antigravitys_subagents_starts_the_end_of_their_wait() {
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+    tab.run(&["key y"]).await;
+    goes_on(&mut tab).await;
+    assert_eq!(tab.says(), waiting_for_subagents(), "text");
+    tab.run(&["key Enter"]).await;
+    goes_on(&mut tab).await;
+    let done = tab.live();
+    assert_eq!((done.state, done.woken), (LiveState::Done, false));
+    tab.run(&SUBAGENT_ENDS[..1]).await;
+    assert_eq!(tab.says(), waiting_for_subagents());
+}
+
 /// #813: the last subagent has ended, and its parent isn't woken. As for Claude Code, StackADE ends the wait after a while.
 /// That Done is the subagent's, unless the person sent a message since.
 #[tokio::test]
 async fn a_wait_for_antigravitys_subagent_ends_a_while_after_the_last_one() {
-    async fn goes_on(tab: &mut Tab) {
-        // Well past the time that wait has here.
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        tab.look();
-    }
     for (keys, another, woken) in [
         (&[][..], false, Some(true)),
         (&["key Enter"], false, Some(false)),
@@ -3528,7 +3685,8 @@ async fn the_hook_log_keeps_no_text_of_antigravitys_messages() {
 }
 
 /// #813: where the real end never comes, the next message, another conversation, live status off and the end of Antigravity
-/// each take the wait off the row, and none of them is a Done. (Its own reports: the test above.)
+/// each take the wait off the row, and none of them is a Done. (Its own reports:
+/// `a_subagents_wait_of_antigravity_ends_by_its_reports_alone`.)
 #[tokio::test]
 async fn a_wait_for_antigravitys_subagent_ends_without_its_end() {
     for ends in [
