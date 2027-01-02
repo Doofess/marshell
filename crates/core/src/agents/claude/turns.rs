@@ -183,11 +183,16 @@ impl Turns {
             Some("PostToolUse") if asks_the_person(&body["tool_name"]) => self.answered(turn),
             Some("PreToolUse" | "PostToolUse" | "PostToolBatch" | "PermissionRequest") => self.runs(turn),
             Some("Stop") => return self.stopped(turn, body),
-            // No `Stop` follows, so what the last one left is no later turn's. A notification marks its own.
-            Some("Interrupt" | "StopFailure") => self.handed_over = false,
+            // StackADE installs no `Interrupt` hook: an Esc is the report `idle` there.
+            Some("Interrupt" | "StopFailure") => self.cut_short(),
             _ => {}
         }
         false
+    }
+
+    /// The turn is over and no `Stop` follows, so what the last one left is no later turn's. A notification marks its own.
+    pub fn cut_short(&mut self) {
+        self.handed_over = false;
     }
 
     /// The person answered what `turn` asked them, a question or its plan, and waits for what comes next.

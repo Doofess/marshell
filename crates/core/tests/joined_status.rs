@@ -3446,6 +3446,54 @@ async fn a_second_no_to_antigravitys_subagent_tells_its_parents_done_no_second_t
     assert_eq!((tab.live(), tab.told().1, tab.unread()), (done, 1, 1));
 }
 
+/// #813: a message forgot the subagent, and that turn was Done beside a command that runs on. The subagent asks then, and after
+/// the answer the report says `working`, with nothing behind it after a no: the row says that Done again, and tells it no
+/// second time. After a yes the subagent's next event has the row work again, until it has ended.
+#[tokio::test]
+async fn an_answer_to_a_forgotten_subagent_of_antigravity_starts_the_end_of_its_wait() {
+    for (key, known) in [
+        ("key Enter", true),
+        ("key Esc", true),
+        ("key 1", true),
+        ("key Enter", false),
+    ] {
+        let why = format!("{key} {known}");
+        let mut tab = Tab::open("antigravity").await;
+        tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+        let (works, ended) = (tab.case[0].clone(), subagents_end(&tab));
+        let stop = tab.case.back().unwrap().clone();
+        tab.run(&["key Enter"]).await;
+        next_turn(&mut tab, &stop, false).await;
+        let done = tab.live();
+        assert_eq!((done.state, done.woken), (LiveState::Done, false), "{why}");
+        assert_eq!((tab.told().1, tab.unread()), (1, 1), "{why}");
+        if known {
+            tab.post("event", works.clone()).await;
+        }
+        tab.run(&["> blocked permission", key, "> working"]).await;
+        assert_eq!(tab.says(), thinking(), "{why}");
+        goes_on(&mut tab).await;
+        if !known {
+            // Its hook was lost, so nothing says whose prompt it was.
+            assert_eq!(tab.live().state, LiveState::Done, "{why}");
+            continue;
+        }
+        assert_eq!((tab.live(), tab.told().1, tab.unread()), (done, 1, 1), "{why}");
+        tab.post("event", works).await;
+        goes_on(&mut tab).await;
+        assert_eq!(tab.says(), thinking(), "{why}: it works");
+        tab.post("event", ended).await;
+        goes_on(&mut tab).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{why}");
+    }
+    // The parent's own prompt, in its turn: it is known to work, however long its command says nothing.
+    let mut tab = Tab::open("antigravity").await;
+    tab.run(&["> working", "PreInvocation", "PreToolUse"]).await;
+    tab.run(&["> blocked permission", "key Enter", "> working"]).await;
+    goes_on(&mut tab).await;
+    assert_eq!(tab.live().state, LiveState::Working);
+}
+
 /// #813: an Enter with nothing asked, as far as anything tells, forgets the subagents, and the time starts then too. What one
 /// of them does after that Done has the row wait again.
 #[tokio::test]

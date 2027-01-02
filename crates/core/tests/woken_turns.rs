@@ -7,6 +7,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, header};
 use serde_json::{Value, json};
+use stackade_core::pty::{ReportedState, StatusReport};
 use stackade_core::registry::{Relaunch, Reporter};
 use stackade_core::server::{AppState, router};
 use stackade_protocol::api::{LiveState, LiveStatus, ShellFamily};
@@ -87,6 +88,19 @@ impl Tab {
             }
         }
         ends
+    }
+
+    /// Claude Code's own report of its status.
+    fn reports(&self, state: ReportedState) {
+        let registry = self.st.registry();
+        let generation = registry.row("a").unwrap().generation.unwrap();
+        let report = StatusReport {
+            state,
+            kind: None,
+            id: None,
+            app: Some("claude-code".into()),
+        };
+        registry.status_reported("a", generation, report);
     }
 
     /// Its status once it is Done, or after ten seconds.
@@ -460,6 +474,34 @@ async fn a_wait_that_ended_with_no_stop_marks_no_later_done() {
             }
             assert_eq!(tab.ends(&next).await, [done], "{case}");
         }
+    }
+}
+
+/// The app installs no `Interrupt` hook for Claude Code: an Esc is its report `idle` alone. One in a turn leaves nothing of
+/// the wait before it, and one while the row waits for the subagent cut no turn short, so the Done to come stays its.
+#[tokio::test]
+async fn an_esc_that_only_a_report_tells_of_leaves_nothing_of_the_wait_before_it() {
+    let wakes = recorded("UserPromptSubmit-woken-subagent", 3);
+    let silent = recorded("Stop-woken-last", 9);
+    for (case, turn, next, done) in [
+        ("in the woken turn", vec![wakes.clone()], vec![silent.clone()], PERSONS),
+        (
+            "and a notification after it",
+            vec![wakes],
+            woken_by("woken-shell", 4).to_vec(),
+            WOKEN,
+        ),
+        ("while it waits", vec![], vec![silent], WOKEN),
+    ] {
+        let tab = Tab::open();
+        tab.reports(ReportedState::Working);
+        assert_eq!(tab.ends(&hands_over(2)).await, [None], "{case}");
+        tab.ends(&turn).await;
+        tab.reports(ReportedState::Idle);
+        let cut = tab.live().state == LiveState::Idle;
+        assert_eq!(cut, !turn.is_empty(), "{case}");
+        tab.reports(ReportedState::Working);
+        assert_eq!(tab.ends(&next).await, [done], "{case}");
     }
 }
 

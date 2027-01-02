@@ -413,6 +413,7 @@ impl Entry {
         });
         if in_turn {
             self.joined.agy_turns.over();
+            self.joined.turns.cut_short();
             self.put_under(said(LiveState::Idle, "", now_ms));
         }
     }
