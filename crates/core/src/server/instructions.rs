@@ -11,8 +11,8 @@ use crate::config::service::ApplyError;
 use crate::instructions::copy::{Disk, first_marker, read_disk};
 use crate::instructions::doc::{self, CLIS, Doc};
 use crate::instructions::library::{
-    CantTake, Level, LevelState, Notes, Place, delete_plan, level_state, put_back_plan, review_plan, save_plan,
-    shares_user_folders, stays_inside, take_copy_plan,
+    CantTake, Leads, Level, LevelState, Notes, Place, delete_plan, leads, level_state, put_back_plan, review_plan,
+    save_plan, shares_user_folders, take_copy_plan,
 };
 use crate::instructions::roots::{ExtRoots, Roots, display};
 use crate::projects;
@@ -194,7 +194,8 @@ fn user_docs_dir(st: &AppState) -> PathBuf {
 
 /// `Err` holds the sentence for a folder that is there and can't be read.
 fn read_user_docs(st: &AppState) -> Result<Vec<Doc>, String> {
-    doc::read_dir(&user_docs_dir(st), DocScope::User)
+    let home = user_home(st);
+    doc::read_dir(&user_docs_dir(st), DocScope::User, &|p| display(p, None, &home))
 }
 
 /// The CLIs found on a running distro's own PATH, in CLI order; None when `wsl.exe` didn't answer (it timed out or
@@ -307,11 +308,19 @@ fn stopped_note(distro: &str) -> String {
 enum Unread {
     /// StackADE doesn't read such a project, so a request that names it stops.
     Never(String),
-    /// Its docs' folder is there and couldn't be read this time: Review goes on without the project.
+    /// Its docs' folder couldn't be read this time, or the project couldn't be reached: Review goes on without the
+    /// project.
     Failed(String),
 }
 
 impl Unread {
+    /// `path`, a project's folder or its docs' folder, can't be reached: nothing is read or written through it. None
+    /// when it really isn't there.
+    fn unreachable(path: &Path, root: &Path, home: &Path) -> Option<Unread> {
+        doc::why_not_missing(path, &|p| display(p, Some(root), home))
+            .map(|why| Unread::Failed(doc::unread_folder(DocScope::Project, &why)))
+    }
+
     fn note(self) -> String {
         match self {
             Unread::Never(note) | Unread::Failed(note) => note,
@@ -320,9 +329,9 @@ impl Unread {
 }
 
 /// A project's docs and where its copies go. `Err` says why a project isn't read: a `.stackade` folder that links
-/// outside the project (a cloned repo must not make StackADE read, or write, another folder), a project that shares its
-/// folders with a user home, or a docs' folder that can't be read. A distro that isn't running is the caller's to leave
-/// out (`resolve`).
+/// outside the project (a cloned repo must not make StackADE read, or write, another folder), one that links nowhere, a
+/// project that shares its folders with a user home, or a docs' folder that can't be read. A distro that isn't running
+/// is the caller's to leave out (`resolve`).
 fn read_project(
     st: &AppState,
     root: &Path,
@@ -330,8 +339,15 @@ fn read_project(
     distro_homes: &[(String, PathBuf)],
 ) -> Result<Place, Unread> {
     let dir = root.join(".stackade").join("instructions");
-    if !stays_inside(&dir, root) {
-        return Err(Unread::Never(LINKED.to_string()));
+    let home = user_home(st);
+    match leads(&dir, root) {
+        Leads::Inside => {}
+        Leads::Outside => return Err(Unread::Never(LINKED.to_string())),
+        // Never listed, even if the target is back by now: where the link leads wasn't checked.
+        Leads::Unknown => {
+            return Err(Unread::unreachable(&dir, root, &home)
+                .unwrap_or_else(|| Unread::Failed(doc::unread_folder(DocScope::Project, doc::READ_FAILED))));
+        }
     }
     // A home folder (most likely a distro's, since Windows' own is never recorded) or a CLI home set inside the project.
     let user_levels = windows_roots(st)
@@ -341,7 +357,7 @@ fn read_project(
     if user_levels.into_iter().any(|r| shares_user_folders(root, &r)) {
         return Err(Unread::Never(USER_FOLDERS.to_string()));
     }
-    let docs = doc::read_dir(&dir, DocScope::Project).map_err(Unread::Failed)?;
+    let docs = doc::read_dir(&dir, DocScope::Project, &|p| display(p, Some(root), &home)).map_err(Unread::Failed)?;
     // In a project, found decides only the teammates note on a doc's rows: a project with no docs doesn't pay for the
     // lookup (a `wsl.exe` run in a distro), and an unknown answer leaves the note out.
     let found = match distro {
@@ -374,11 +390,18 @@ impl Project {
 }
 
 /// The project whose root is `root`, among `projects::entries`. A distro that isn't running is never read: its project
-/// is listed with `read == false`.
+/// is listed with `read == false`. `entries` leaves out a project whose folder doesn't answer: one whose drive or share
+/// is gone is still StackADE's, so it isn't read, and the page keeps the person's own docs. One that was deleted isn't
+/// known any more.
 fn resolve(st: &AppState, root: &str, distro_homes: &[(String, PathBuf)]) -> Result<Project, Stop> {
     let listed = projects::entries(&st.0.home, &|| (st.0.running_distros)());
     let Some(found) = listed.into_iter().find(|l| projects::same_path(&l.info.path, root)) else {
-        return Err(Stop::plain(StatusCode::NOT_FOUND, NOT_KNOWN));
+        return projects::recorded(&st.0.home, root)
+            .and_then(|shown| {
+                let why = Unread::unreachable(Path::new(&shown), Path::new(&shown), &user_home(st))?;
+                Some(Project::Unread { shown, why })
+            })
+            .ok_or_else(|| Stop::plain(StatusCode::NOT_FOUND, NOT_KNOWN));
     };
     let shown = found.info.path;
     let distro = crate::wsl::share_distro(&shown).map(str::to_string);
@@ -419,19 +442,6 @@ fn waiting_row(distro: &str, note: String) -> CopyRow {
     }
 }
 
-/// The user docs' folder that can't be read, with why. It is a row among the user level's copies with no doc, because
-/// the page has no note of its own there, as `project_note` is a project's.
-fn unread_row(dir: &Path, home: &Path, why: String) -> CopyRow {
-    CopyRow {
-        cli: None,
-        distro: None,
-        path: Some(display(dir, None, home)),
-        state: CopyState::Refused,
-        notes: vec![why],
-        fixes: false,
-    }
-}
-
 /// The rows of the doc at `index` in each level's state, in order.
 fn rows_at(states: &[LevelState], index: usize) -> Vec<CopyRow> {
     states
@@ -450,15 +460,12 @@ fn build_view(
 ) -> Result<LibraryView, Stop> {
     let home = user_home(st);
     // A folder that can't be read has no level to judge: with no docs, every copy would be one to remove.
-    let (docs, (places, no_clis), unread) = match read_user_docs(st) {
+    let (docs, (places, no_clis), user_note) = match read_user_docs(st) {
         Ok(docs) => {
             let places = user_places_with(st, &docs, distro_homes);
             (docs, places, None)
         }
-        Err(why) => {
-            let row = unread_row(&user_docs_dir(st), &home, why);
-            (Vec::new(), (Vec::new(), Vec::new()), Some(row))
-        }
+        Err(why) => (Vec::new(), (Vec::new(), Vec::new()), Some(why)),
     };
     let editable = |p: &Path| st.0.config.editable(p);
     let states: Vec<LevelState> = places.iter().map(|p| level_state(p, &home, &editable)).collect();
@@ -487,13 +494,10 @@ fn build_view(
     let mut view = LibraryView {
         project: None,
         project_note: None,
+        user_note,
         user_docs,
         project_docs: Vec::new(),
-        user_orphans: states
-            .iter()
-            .flat_map(|s| s.orphans.iter().cloned())
-            .chain(unread)
-            .collect(),
+        user_orphans: states.iter().flat_map(|s| s.orphans.iter().cloned()).collect(),
         project_orphans: Vec::new(),
         out_of_date: states.iter().map(|s| s.out_of_date).sum(),
         changed_outside: states.iter().map(|s| s.changed_outside).sum(),
@@ -1899,15 +1903,9 @@ mod tests {
 
         let v = view_ok(&r.st, Some(&r.project)).await;
         assert!(v.user_docs.is_empty(), "{v:?}");
-        // The page has no note of its own for the user level, so the reason is a row it already draws.
-        assert_eq!(v.user_orphans.len(), 1, "{:?}", v.user_orphans);
-        let row = &v.user_orphans[0];
-        assert_eq!(
-            (row.state, row.cli.as_deref(), row.fixes),
-            (CopyState::Refused, None, false)
-        );
-        assert_eq!(row.path.as_deref(), Some(folder.to_string_lossy().as_ref()));
-        assert_eq!(row.notes, [USER_UNREAD]);
+        assert_eq!(v.user_note.as_deref(), Some(USER_UNREAD));
+        assert!(v.user_orphans.is_empty(), "{:?}", v.user_orphans);
+        assert_eq!(v.project_note, None);
         assert_eq!((v.out_of_date, v.project_docs.len()), (0, 1), "{v:?}");
         let (status, body) = post(&r.st, "review", &serde_json::json!({})).await;
         assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, USER_UNREAD));
@@ -1946,12 +1944,131 @@ mod tests {
         assert!(copy.exists());
         make_unreadable(&r.home.join("instructions"));
         let v = view_ok(&r.st, None).await;
-        assert_eq!((v.out_of_date, v.user_orphans.len()), (0, 1), "{v:?}");
-        assert_eq!(v.user_orphans[0].notes, [USER_UNREAD]);
+        assert_eq!((v.out_of_date, v.user_orphans.len()), (0, 0), "{v:?}");
+        assert_eq!(v.user_note.as_deref(), Some(USER_UNREAD));
         let (status, body) = post(&r.st, "review", &serde_json::json!({})).await;
         assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, USER_UNREAD));
         assert!(copy.exists());
         drop(r);
+    }
+
+    /// A link at `link` whose target is gone. False when this PC lets a test make no link.
+    fn dead_link(r: &Rig, link: &Path) -> bool {
+        let target = r.home.join("gone");
+        fs::create_dir_all(&target).unwrap();
+        if let Err(e) = link_dir(link, &target) {
+            eprintln!("skipped: no folder link here: {e}");
+            return false;
+        }
+        fs::remove_dir(&target).unwrap();
+        true
+    }
+
+    /// `project` can't be reached for `why`: it is left out with the reason, its writes are refused, and the person's
+    /// own docs are still shown and reviewed.
+    async fn left_out(r: &Rig, project: &Path, why: &str) {
+        let note = format!(
+            "StackADE can't read this project's instructions folder: {why}. The copies made from its docs stay as they are."
+        );
+        let v = view_ok(&r.st, Some(project)).await;
+        assert_eq!(v.project_note.as_deref(), Some(note.as_str()));
+        assert!(v.project_docs.is_empty() && v.project_orphans.is_empty(), "{v:?}");
+        assert_eq!((v.out_of_date, v.user_docs.len()), (0, 1), "{v:?}");
+        let (status, body) = post(&r.st, "review", &serde_json::json!({"project": project})).await;
+        assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, note.as_str()));
+        let mut save = save_of("another", "x\n");
+        save.scope = stackade_protocol::instructions::DocScope::Project;
+        save.project = Some(project.to_string_lossy().into_owned());
+        let doc = serde_json::json!({"scope": "project", "project": project, "name": "api"});
+        for (status, body) in [post(&r.st, "save", &save).await, post(&r.st, "delete", &doc).await] {
+            assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, note.as_str()));
+        }
+
+        let user_doc = r.home.join("instructions").join("security.md");
+        let before = fs::read(&user_doc).unwrap();
+        write(&user_doc, &doc_text("s", "Be very careful.\n"));
+        let preview = reviewed(r, Some(project)).await;
+        assert!(all_under(&preview, &r.ext), "{:?}", preview.files);
+        fs::write(&user_doc, before).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_project_whose_docs_link_leads_nowhere_is_left_out_and_the_user_level_is_reviewed() {
+        let r = rig();
+        let (_, project_copy) = both_levels(&r).await;
+        let before = fs::read(&project_copy).unwrap();
+        let folder = r.project.join(".stackade");
+        fs::rename(&folder, r.project.join("aside")).unwrap();
+        if !dead_link(&r, &folder) {
+            return;
+        }
+        left_out(&r, &r.project, ".stackade links to a folder that can't be reached").await;
+        // The link is the instructions folder itself.
+        fs::remove_dir(&folder).or_else(|_| fs::remove_file(&folder)).unwrap();
+        fs::create_dir(&folder).unwrap();
+        assert!(dead_link(&r, &folder.join("instructions")));
+        let why = ".stackade/instructions links to a folder that can't be reached";
+        left_out(&r, &r.project, why).await;
+        assert_eq!(fs::read(&project_copy).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn a_dead_link_inside_a_folder_outside_the_project_is_still_a_link_outside_it() {
+        let r = rig();
+        let outside = r.home.join("outside");
+        fs::create_dir(&outside).unwrap();
+        if !dead_link(&r, &outside.join("instructions")) {
+            return;
+        }
+        link_dir(&r.project.join(".stackade"), &outside).unwrap();
+        let v = view_ok(&r.st, Some(&r.project)).await;
+        assert_eq!(v.project_note.as_deref(), Some(super::LINKED));
+        let (status, body) = post(&r.st, "review", &serde_json::json!({"project": r.project})).await;
+        assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, super::LINKED));
+    }
+
+    #[tokio::test]
+    async fn a_known_project_that_cant_be_reached_is_left_out_and_the_user_level_is_reviewed() {
+        let r = rig();
+        both_levels(&r).await;
+        // The project's folder is a link, as a drive mounted in a folder is, and its drive is gone.
+        let mounted = r.ext.join("mounted");
+        if dead_link(&r, &mounted) {
+            record(&r.home, &mounted, 2).unwrap();
+            left_out(&r, &mounted, "~/mounted links to a folder that can't be reached").await;
+        }
+        if cfg!(windows)
+            && let Some(drive) = ('D'..='Z').rev().find(|d| !Path::new(&format!(r"{d}:\")).exists())
+        {
+            let project = PathBuf::from(format!(r"{drive}:\stackade-test\repo"));
+            record(&r.home, &project, 3).unwrap();
+            left_out(&r, &project, "the drive or share it is on can't be reached").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_known_project_whose_folder_was_deleted_is_404() {
+        let r = rig();
+        fs::remove_dir(&r.project).unwrap();
+        let (status, body) = view(&r.st, Some(&r.project)).await;
+        assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, super::NOT_KNOWN));
+    }
+
+    #[tokio::test]
+    async fn a_user_folder_link_that_leads_nowhere_is_named_from_the_persons_home() {
+        let r = rig_with(Vec::new(), |st| {
+            let above = st.0.home.parent().unwrap().to_path_buf();
+            st.with_ext_home(above)
+        });
+        if !dead_link(&r, &r.home.join("instructions")) {
+            return;
+        }
+        assert_eq!(
+            view_ok(&r.st, None).await.user_note.as_deref(),
+            Some(
+                "StackADE can't read your instructions folder: ~/home/instructions links to a folder that can't be reached. The copies made from its docs stay as they are."
+            )
+        );
     }
 
     #[tokio::test]
@@ -1961,7 +2078,7 @@ mod tests {
         fs::remove_dir_all(r.home.join("instructions")).unwrap();
         fs::remove_dir_all(r.project.join(".stackade")).unwrap();
         let v = view_ok(&r.st, Some(&r.project)).await;
-        assert_eq!(v.project_note, None);
+        assert_eq!((v.project_note.as_deref(), v.user_note.as_deref()), (None, None));
         let gone = |rows: &[stackade_protocol::instructions::CopyRow]| {
             !rows.is_empty() && rows.iter().all(|x| x.state == CopyState::Extra)
         };

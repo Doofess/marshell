@@ -455,24 +455,40 @@ pub(crate) fn read_plain(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(failed)
 }
 
-/// Why a read failed, in words that end a sentence: the common reasons in our own, any other as the system says it.
+pub(crate) const READ_FAILED: &str = "reading it failed";
+const DRIVE_GONE: &str = "the drive or share it is on can't be reached";
+
+/// Why a read failed, in plain words that end a sentence. The system's own text goes to the log, never to the page.
 fn plainly(e: &std::io::Error) -> String {
     /// ERROR_SHARING_VIOLATION, which Rust gives no kind.
     const IN_USE: i32 = 32;
-    match e.kind() {
-        ErrorKind::PermissionDenied => "access to it is denied".to_string(),
-        ErrorKind::NotADirectory => "it isn't a folder".to_string(),
-        _ if cfg!(windows) && e.raw_os_error() == Some(IN_USE) => "another program has it open".to_string(),
-        _ => e.to_string(),
-    }
+    /// ERROR_NOT_READY, ERROR_BAD_NETPATH, ERROR_UNEXP_NET_ERR, ERROR_NETNAME_DELETED, ERROR_BAD_NET_NAME and
+    /// ERROR_NETWORK_UNREACHABLE.
+    const AWAY: [i32; 6] = [21, 53, 59, 64, 67, 1231];
+    let windows_code = e.raw_os_error().filter(|_| cfg!(windows));
+    let why = match e.kind() {
+        _ if windows_code == Some(IN_USE) => "another program has it open",
+        _ if windows_code.is_some_and(|code| AWAY.contains(&code)) => DRIVE_GONE,
+        ErrorKind::NotFound => "it is no longer there",
+        ErrorKind::PermissionDenied => "access to it is denied",
+        ErrorKind::NotADirectory => "it isn't a folder",
+        _ => {
+            tracing::warn!("an instructions folder or doc couldn't be read: {e}");
+            READ_FAILED
+        }
+    };
+    why.to_string()
 }
+
+/// How a reason names a folder: from the project, as `~/…`, or in full (`roots::display`).
+pub type Shown<'a> = &'a dyn Fn(&Path) -> String;
 
 /// What is directly in `dir`. Only a folder that isn't there counts as empty: any other failure is an `Err` with why,
 /// because Review removes the copies of a doc that is gone, and a doc nobody could list isn't gone.
-pub fn list_dir(dir: &Path) -> Result<Vec<DirEntry>, String> {
+pub fn list_dir(dir: &Path, shown: Shown) -> Result<Vec<DirEntry>, String> {
     match std::fs::read_dir(dir) {
         Ok(entries) => all_of(entries),
-        Err(e) if e.kind() == ErrorKind::NotFound => match why_not_missing(dir, &e) {
+        Err(e) if e.kind() == ErrorKind::NotFound => match why_not_missing(dir, shown) {
             None => Ok(Vec::new()),
             Some(why) => Err(why),
         },
@@ -485,39 +501,42 @@ fn all_of(entries: impl Iterator<Item = std::io::Result<DirEntry>>) -> Result<Ve
     entries.collect::<Result<_, _>>().map_err(|e| plainly(&e))
 }
 
-/// `dir` read as not found, by `e`: None when it really isn't there, which is so when the deepest part of its path that
-/// exists is a folder. A link whose target is gone (an unplugged drive), a file in the way and a drive that isn't there
-/// read as not found too, and say nothing about the docs.
-fn why_not_missing(dir: &Path, e: &std::io::Error) -> Option<String> {
+/// `dir` read as not found: None when it really isn't there, which is so when the deepest part of its path that exists
+/// is a folder. A link whose target is gone (an unplugged drive), a file in the way and a drive that isn't there read as
+/// not found too, and say nothing about the docs. It looks at the path's parts alone, and reads nothing in them.
+pub(crate) fn why_not_missing(dir: &Path, shown: Shown) -> Option<String> {
     for part in dir.ancestors() {
         match std::fs::symlink_metadata(part) {
             Ok(_) => {
                 return match std::fs::metadata(part) {
-                    Ok(meta) if !meta.is_dir() => Some(format!("{} isn't a folder", part.display())),
+                    Ok(meta) if !meta.is_dir() => Some(format!("{} isn't a folder", shown(part))),
                     // The folder itself is there after all, so the list failed for another reason.
-                    Ok(_) if part == dir => Some(plainly(e)),
+                    Ok(_) if part == dir => Some(READ_FAILED.to_string()),
                     Ok(_) => None,
-                    Err(_) => Some(format!("{} links to a folder that can't be reached", part.display())),
+                    Err(_) => Some(format!("{} links to a folder that can't be reached", shown(part))),
                 };
             }
             Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(err) => return Some(plainly(&err)),
         }
     }
-    Some(plainly(e))
+    Some(DRIVE_GONE.to_string())
+}
+
+/// The sentence for a docs' folder that is there and can't be read, for `why`.
+pub(crate) fn unread_folder(scope: DocScope, why: &str) -> String {
+    let folder = match scope {
+        DocScope::User => "your instructions folder",
+        DocScope::Project => "this project's instructions folder",
+    };
+    format!("StackADE can't read {folder}: {why}. The copies made from its docs stay as they are.")
 }
 
 /// The `*.md` files directly in `dir`, sorted by name without case. A missing folder is an empty list, and one that
 /// can't be listed is an `Err` with the sentence that says so, never an empty list (`list_dir`). A file that isn't read
 /// (a link, over 4 MiB, locked, or not UTF-8) is listed with its error, so its copies are left as they are.
-pub fn read_dir(dir: &Path, scope: DocScope) -> Result<Vec<Doc>, String> {
-    let entries = list_dir(dir).map_err(|why| {
-        let folder = match scope {
-            DocScope::User => "your instructions folder",
-            DocScope::Project => "this project's instructions folder",
-        };
-        format!("StackADE can't read {folder}: {why}. The copies made from its docs stay as they are.")
-    })?;
+pub fn read_dir(dir: &Path, scope: DocScope, shown: Shown) -> Result<Vec<Doc>, String> {
+    let entries = list_dir(dir, shown).map_err(|why| unread_folder(scope, &why))?;
     let mut docs: Vec<Doc> = entries
         .into_iter()
         .filter_map(|e| {
@@ -823,7 +842,7 @@ mod tests {
             std::fs::write(t.path().join(f), "x\n").unwrap();
         }
         std::fs::create_dir(t.path().join("sub")).unwrap();
-        let docs = read_dir(t.path(), DocScope::User).unwrap();
+        let docs = read_docs(t.path(), DocScope::User).unwrap();
         let names: Vec<_> = docs.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, vec!["A", "b", "bad name"]);
         assert_eq!(
@@ -832,12 +851,16 @@ mod tests {
         );
         assert_eq!(docs[0].hash, hash_bytes(b"x\n"));
         for missing in ["missing", "missing/instructions"] {
-            assert_eq!(read_dir(&t.path().join(missing), DocScope::User), Ok(Vec::new()));
+            assert_eq!(read_docs(&t.path().join(missing), DocScope::User), Ok(Vec::new()));
         }
     }
 
+    fn read_docs(dir: &Path, scope: DocScope) -> Result<Vec<Doc>, String> {
+        read_dir(dir, scope, &|p| p.display().to_string())
+    }
+
     fn unread_of(dir: &Path, scope: DocScope) -> String {
-        read_dir(dir, scope).unwrap_err()
+        read_docs(dir, scope).unwrap_err()
     }
 
     #[test]
@@ -880,14 +903,14 @@ mod tests {
         let why = unread_of(&dir, DocScope::User);
         assert!(why.contains("another program has it open"), "{why}");
         drop(held);
-        assert_eq!(read_dir(&dir, DocScope::User).unwrap().len(), 1);
+        assert_eq!(read_docs(&dir, DocScope::User).unwrap().len(), 1);
     }
 
     #[test]
     fn a_drive_that_isnt_there_is_not_an_empty_folder() {
         // No part of the path exists, so nothing says the docs are gone.
         if cfg!(windows) && !Path::new(r"Q:\").exists() {
-            assert!(read_dir(Path::new(r"Q:\stackade\instructions"), DocScope::User).is_err());
+            assert!(read_docs(Path::new(r"Q:\stackade\instructions"), DocScope::User).is_err());
         }
     }
 
@@ -909,11 +932,30 @@ mod tests {
                 .status
                 .success()
         );
-        assert_eq!(read_dir(&link, DocScope::User), Ok(Vec::new()));
+        assert_eq!(read_docs(&link, DocScope::User), Ok(Vec::new()));
         std::fs::remove_dir(&target).unwrap();
         for dir in [link.clone(), link.join("instructions")] {
             let why = unread_of(&dir, DocScope::User);
             assert!(why.contains("link links to a folder that can't be reached"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_reason_is_in_plain_words() {
+        let missing = tempfile::tempdir().unwrap().path().join("a.md");
+        assert_eq!(
+            read_plain(&missing).unwrap_err(),
+            "This doc can't be read: it is no longer there."
+        );
+        // ERROR_IO_DEVICE, which has no words of ours.
+        let other = std::io::Error::from_raw_os_error(1117);
+        assert_eq!(plainly(&other), "reading it failed");
+        if cfg!(windows) {
+            // ERROR_NOT_READY and ERROR_BAD_NETPATH.
+            for gone in [21, 53] {
+                let e = std::io::Error::from_raw_os_error(gone);
+                assert_eq!(plainly(&e), "the drive or share it is on can't be reached");
+            }
         }
     }
 
@@ -946,7 +988,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         std::fs::write(t.path().join("big.md"), vec![b'a'; 4 * 1024 * 1024 + 1]).unwrap();
         std::fs::write(t.path().join("edge.md"), vec![b'a'; 4 * 1024 * 1024]).unwrap();
-        let docs = read_dir(t.path(), DocScope::User).unwrap();
+        let docs = read_docs(t.path(), DocScope::User).unwrap();
         assert_eq!(docs[0].name, "big");
         assert_eq!(
             docs[0].error.as_deref(),
@@ -971,7 +1013,7 @@ mod tests {
             eprintln!("skipped: cannot create a symlink here: {e}");
             return;
         }
-        let docs = read_dir(&dir, DocScope::Project).unwrap();
+        let docs = read_docs(&dir, DocScope::Project).unwrap();
         assert_eq!(docs.len(), 1);
         assert_eq!(
             docs[0].error.as_deref(),
@@ -986,7 +1028,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         std::fs::write(t.path().join("Sec.md"), "a\n").unwrap();
         std::fs::write(t.path().join("sec.md"), "b\n").unwrap();
-        let docs = read_dir(t.path(), DocScope::User).unwrap();
+        let docs = read_docs(t.path(), DocScope::User).unwrap();
         assert!(!docs[0].duplicate);
         assert!(docs[1].duplicate);
         assert_eq!(docs[1].error.as_deref(), Some("Another doc here is named Sec."));

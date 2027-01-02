@@ -6,8 +6,7 @@ import type { CopyState } from "./CopyState";
  */
 export type CopyRow = { 
 /**
- * The CLI's id; absent only on a distro's Waiting row, and on the row that says why the user docs' folder can't be
- * read.
+ * The CLI's id; absent only on a distro's Waiting row.
  */
 cli?: string, 
 /**

@@ -16,7 +16,7 @@ use stackade_core::config::service::{ApplyError, ConfigService};
 use stackade_core::gitbox::sweep;
 use stackade_core::instructions::doc::list_dir;
 use stackade_core::instructions::library::uninstall_plan;
-use stackade_core::instructions::roots::Roots;
+use stackade_core::instructions::roots::{Roots, display};
 use stackade_core::{paths, wsl};
 use stackade_protocol::agents::SkillInstall;
 use stackade_protocol::config::{ApplyRequest, ChangeSet, ConfigPreview, ExpectedHash, FileStatus};
@@ -591,7 +591,7 @@ pub fn run(
     let docs_note = |out: &mut dyn Write| {
         let docs = home.join("instructions");
         let is_doc = |path: PathBuf| path.extension().is_some_and(|x| x.eq_ignore_ascii_case("md"));
-        match list_dir(&docs) {
+        match list_dir(&docs, &|p| display(p, None, user_home)) {
             Ok(entries) if entries.iter().any(|e| is_doc(e.path())) => {
                 let _ = writeln!(out, "Your library docs stay in {}.", docs.display());
             }

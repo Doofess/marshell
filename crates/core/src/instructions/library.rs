@@ -290,22 +290,46 @@ pub(crate) fn shares_user_folders(project: &Path, roots: &Roots) -> bool {
             .is_some_and(|dir| same(&user.codex, dir))
 }
 
-/// Whether `path` stays inside `root` once the part of it that exists is resolved (links and junctions followed): a
-/// copy not written yet is placed by its deepest folder that exists.
-pub(crate) fn stays_inside(path: &Path, root: &Path) -> bool {
+/// Where a path of a project leads once its links and junctions are followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Leads {
+    Inside,
+    Outside,
+    /// Nobody can tell: it passes through a link whose target is gone, or the project itself can't be reached. Nothing
+    /// is read or written through such a path, because the target may come back as any folder.
+    Unknown,
+}
+
+/// Where `path`, a path under `root`, leads. A copy not written yet is placed by its deepest folder that exists.
+pub(crate) fn leads(path: &Path, root: &Path) -> Leads {
+    if std::fs::metadata(root).is_err() {
+        return Leads::Unknown;
+    }
     let mut existing = path;
     while std::fs::symlink_metadata(existing).is_err() {
         match existing.parent() {
             Some(parent) => existing = parent,
-            None => return false,
+            None => return Leads::Unknown,
         }
     }
-    // There, but not followable: a link whose target is gone, so where a write through it lands can't be known.
+    // There, but not followable: a link whose target is gone. It may sit in a folder that is outside already.
     if std::fs::metadata(existing).is_err() {
-        return false;
+        return match existing.parent().map(|parent| leads(parent, root)) {
+            Some(Leads::Outside) => Leads::Outside,
+            _ => Leads::Unknown,
+        };
     }
     let resolved = crate::projects::canonical(existing);
-    crate::projects::is_inside(&resolved.to_string_lossy(), &root.to_string_lossy())
+    if crate::projects::is_inside(&resolved.to_string_lossy(), &root.to_string_lossy()) {
+        Leads::Inside
+    } else {
+        Leads::Outside
+    }
+}
+
+/// Whether `path` is known to stay inside `root`: the only answer a copy is written or removed on.
+pub(crate) fn stays_inside(path: &Path, root: &Path) -> bool {
+    leads(path, root) == Leads::Inside
 }
 
 /// What a doc wants in one CLI.
@@ -2070,10 +2094,15 @@ Be careful.
         assert!(text.contains("B body"), "b is not updated by a's put back");
     }
 
+    fn read_docs(root: &Path) -> Vec<Doc> {
+        let dir = root.join(".stackade/instructions");
+        doc::read_dir(&dir, DocScope::Project, &|p| p.display().to_string()).unwrap()
+    }
+
     /// `security` applied, its doc file on disk, and the docs read back.
     fn on_disk(root: &Path) -> Place {
         write(root, DOC, "Be careful.\n");
-        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project).unwrap();
+        let docs = read_docs(root);
         let p = place(root, docs, &ALL);
         apply(&review(&p));
         p
@@ -2174,7 +2203,7 @@ Be careful.
         assert!(content(&cs.edits[0]).ends_with("---\nMine.\n"));
         assert_eq!(rel(root, &cs.edits[1]), AGY);
         apply(&cs.edits);
-        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project).unwrap();
+        let docs = read_docs(root);
         assert_eq!(docs[0].body, "Mine.\n");
         let st = state(&place(root, docs, &ALL));
         assert_eq!(
@@ -2202,13 +2231,13 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         write(root, ".stackade/instructions/a.md", "---\nclis: [codex]\n---\nA body\n");
-        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project).unwrap();
+        let docs = read_docs(root);
         let p = place(root, docs, &ALL);
         apply(&review(&p));
         write(root, CODEX, &read(root, CODEX).replace("A body", "A hand"));
         let cs = take_copy_plan(&p, "a", "codex", user(), &yes).unwrap();
         apply(&cs.edits);
-        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project).unwrap();
+        let docs = read_docs(root);
         assert_eq!(docs[0].body, "A hand\n");
         assert_eq!(states(&state(&place(root, docs, &ALL)), 0)[1], CopyState::InSync);
     }
