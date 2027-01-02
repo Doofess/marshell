@@ -26,3 +26,25 @@
 1. **Hiding an expanded panel from the Sidebar Shell moves the keyboard to the tab's terminal.** A's Files expanded, a click into the shell, then Ctrl+Shift+Q or Ctrl+Shift+D: focus ends on A's terminal. Repeated with Changes and Ctrl+Shift+H, then `zz4` typed: it appeared at A's prompt, not in the shell. In a harness tab the keys would reach the agent. With nothing expanded the keyboard stays in the shell. Not fixed.
 2. **`stade open` from the shell prints a reason that doesn't fit.** For a file it says "That address can't be opened in the side pane." The branch sends the `address` refusal on purpose (`src/features/pane/opens.ts`: the core has no code for this yet). The window's message is right. #491's rest covers the core's refusals.
 3. **Esc on a side-pane header button does nothing.** With focus on "Files menu", Esc left it there; typing then showed "No terminal selected · Tab to select a terminal". The branch's diff changes no Escape handler. Once, Esc after a click into the editor left focus on the window's main area; three further tries did not repeat it. Not fixed.
+
+## Second check
+
+- Date: 2027-01-02, 21:09 to 21:25 local time.
+- Build: `fix-shell-focus-843` at 0c2d5adf, the same kind of scratch homes. Both hook consents were skipped. No harness was started.
+- Data: tabs A (`work\alpha`, `git init`, two untracked files), B (`work\beta`) and C (`work\alpha`). C's shell was ended with `exit` (Exited). The app was then stopped and started again with `live-check.ps1 restart`, which left all three "Ended last time"; A and B were resumed, C stayed.
+- How it was driven: CDP clicks and keys. Where the keyboard was is `document.activeElement`; where typed markers arrived was read from each terminal with `/v1/sessions/{id}/peek` and from the editor's text. No desktop input.
+
+| Check | Result |
+| --- | --- |
+| 1. Expanded panel of A, a click into the shell, then the panel's key | Pass, three times. Files and Ctrl+Shift+Q (side pane), Files and Ctrl+Shift+D, Changes and Ctrl+Shift+H: before, the shell; after, the shell; the marker was in the shell alone. |
+| 2. The same on a stopped tab, then Enter | Pass on an Exited tab (Files expanded, Ctrl+Shift+Q, marker and Enter): shell before and after, still `exited`. Pass on an Ended tab, which has no terminal: the keyboard stayed in the shell when the Resume bar was drawn again, the marker and Enter went to the shell, and the tab stayed `ended`. |
+| 3. Keyboard in the shell, a tab picked by its row | B: to B's terminal, marker in B. A with Files expanded: into A's editor, marker in the editor. C Ended with no expanded panel: to C's Resume button. An Exited tab with no expanded panel puts it in its terminal, not on Resume. From one tab with an expanded panel to another it stays on the clicked row: Note 1. |
+| 4. Esc from expanded Changes; History closed | Pass. Esc: from the Changes tree to A's terminal, marker in A. History opened and closed with Ctrl+Shift+Y, keyboard in History's search box: back to A's terminal, marker in A. |
+| 5. Nothing expanded, side pane hidden and shown from the shell | Pass. Hiding left the keyboard in the shell, marker in the shell. Showing moved it into the pane (the Files editor), as a shown pane takes it. |
+| Console | Pass: no CSP violation and no uncaught error. The 404s are the check's own `peek` calls on ended tabs; one "form field element should have an id or name attribute" issue. |
+
+Finding 1 above is fixed.
+
+### Notes
+
+1. **Between two tabs with an expanded panel, a row click leaves the keyboard on the row.** Seen A to C and C to A, with the shell focused before the click. The typed marker arrived nowhere, so nothing reached the shell. The same pick from B, which had no expanded panel, went into the panel. It fits the plan's "A keyboard that is somewhere drawn stays there" (slice on the expanded panel), so it is not filed as a finding. Whether `main` does the same was not checked.
