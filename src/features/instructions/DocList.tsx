@@ -41,8 +41,8 @@ function Orphans({ rows }: { rows: CopyRow[] }) {
 }
 
 /**
- * The page's left column: the docs for every project, then the picked project's docs. A project that can't be read
- * says why and offers no new doc; with no project the sentence says how to get one.
+ * The page's left column: the docs for every project, then the picked project's docs. A folder that can't be read, the
+ * person's own or the project's, says why and offers no new doc; with no project the sentence says how to get one.
  */
 export function DocList({ view, projects, project, open, onPickProject, onOpen, onNew }: { view: LibraryView | null; projects: ProjectInfo[]; project: string | null; open: OpenDoc | null; onPickProject: (path: string) => void; onOpen: (scope: DocScope, name: string) => void; onNew: (scope: DocScope) => void }) {
   const userId = useId();
@@ -54,10 +54,16 @@ export function DocList({ view, projects, project, open, onPickProject, onOpen, 
         <h3 id={userId} className="doclist__title">
           Every project
         </h3>
-        <Docs docs={view?.user_docs ?? []} scope="user" open={open} onOpen={onOpen} />
-        <button type="button" className="instructions__btn" onClick={() => onNew("user")}>
-          New doc for every project
-        </button>
+        {view?.user_note !== undefined ? (
+          <p className="doclist__note">{view.user_note}</p>
+        ) : (
+          <>
+            <Docs docs={view?.user_docs ?? []} scope="user" open={open} onOpen={onOpen} />
+            <button type="button" className="instructions__btn" onClick={() => onNew("user")}>
+              New doc for every project
+            </button>
+          </>
+        )}
         <Orphans rows={view?.user_orphans ?? []} />
       </section>
       <section className="doclist__group" aria-label="This project">

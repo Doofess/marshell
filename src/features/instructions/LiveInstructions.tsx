@@ -20,7 +20,7 @@ import { CopiesReview } from "./CopiesReview";
 import type { OpenDoc } from "./DocList";
 import { InstructionsPage } from "./InstructionsPage";
 import { copyFixOf, toSave } from "./instructionsModel";
-import { conflictLine, deletedDoc, draftToSave, fieldOf, findDoc, goneLine, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, undoRefusedAnnouncement } from "./instructionsState";
+import { conflictLine, deletedDoc, draftToSave, fieldOf, findDoc, goneLine, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, undoRefusedAnnouncement, unreadLine } from "./instructionsState";
 import "./instructionsSheet.css";
 import "./LiveInstructions.css";
 
@@ -107,17 +107,19 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endpoint, s.project]);
 
-  // The line over a doc whose file is gone is said once, when it shows. While a save runs it waits: a view read after the
-  // save's write and answered before the save would call a renamed file gone.
+  // The line over a doc whose file is gone, or whose folder can't be read, is said once, when it shows. While a save runs
+  // it waits: a view read after the save's write and answered before the save would call a renamed file gone.
   const gone = goneLine(s);
-  const goneSaid = useRef(false);
+  const unread = unreadLine(s);
+  const line = gone ?? unread;
+  const lineSaid = useRef<string | null>(null);
   useEffect(() => {
-    if (gone === null) goneSaid.current = false;
-    else if (!goneSaid.current && !s.busy) {
-      goneSaid.current = true;
-      announce(gone);
+    if (line === null) lineSaid.current = null;
+    else if (lineSaid.current !== line && !s.busy) {
+      lineSaid.current = line;
+      announce(line);
     }
-  }, [gone, s.busy, announce]);
+  }, [line, s.busy, announce]);
 
   /** Saves the draft; `fresh` is a view just read, whose hash it is saved over ("Save over it"). True when it is saved. */
   const save = async (fresh?: LibraryView): Promise<boolean> => {
@@ -173,6 +175,11 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
     dispatch({ type: "discard" });
   };
 
+  /** Says why a preview or an apply was refused, and leaves it on the page (or in the sheet over it). */
+  const refuse = (text: string) => {
+    dispatch({ type: "refused", text, at: asked.current });
+    announce(text);
+  };
   // A preview of copies: shown in the sheet, which Reload re-reads with the same request.
   const show = async (title: string, plan: () => Promise<ConfigPreview>, deletes?: OpenDoc) => {
     try {
@@ -180,7 +187,7 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
       replan.current = plan;
       dispatch({ type: "reviewShown", title, preview, deletes });
     } catch (e) {
-      announce(`Couldn't prepare the change: ${message(e)}`);
+      refuse(`Couldn't prepare the change: ${message(e)}`);
     }
   };
   const review = () => {
@@ -215,11 +222,11 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
       } else if (out.conflict) dispatch({ type: "reviewConflict" });
       else {
         dispatch({ type: "reviewCancelled" });
-        announce(out.message);
+        refuse(out.message);
       }
     } catch (e) {
       dispatch({ type: "reviewCancelled" });
-      announce(`Couldn't update the copies: ${message(e)}`);
+      refuse(`Couldn't update the copies: ${message(e)}`);
     }
   };
   const undo = async (snapshot: string) => {
@@ -246,6 +253,7 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
     if (saveKeyActs(latest.current)) void save();
   };
   const snapshot = s.status?.snapshot;
+  const refused = s.refused?.text ?? null;
 
   return (
     <div ref={root} className="live-instructions" role="dialog" aria-modal="true" aria-label="Instructions" tabIndex={-1} onKeyDown={saveKey}>
@@ -256,6 +264,8 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
         open={s.open}
         draft={s.draft}
         gone={gone}
+        unread={unread}
+        refused={s.review === null ? refused : null}
         errors={s.errors}
         busy={s.busy}
         status={s.status === null ? null : snapshot === undefined ? { text: s.status.text } : { text: s.status.text, undo: () => void undo(snapshot) }}
@@ -287,7 +297,7 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
       )}
       {s.review !== null && (
         <div className="instructions-sheet-overlay">
-          <CopiesReview title={s.review.title} preview={s.review.preview} busy={s.review.busy} conflict={s.review.conflict} onApply={() => void apply()} onCancel={() => dispatch({ type: "reviewCancelled" })} onReload={() => void reloadSheet()} />
+          <CopiesReview title={s.review.title} preview={s.review.preview} busy={s.review.busy} conflict={s.review.conflict} refused={refused} onApply={() => void apply()} onCancel={() => dispatch({ type: "reviewCancelled" })} onReload={() => void reloadSheet()} />
         </div>
       )}
       {s.asking !== null && <SaveDialog name={s.draft?.name.trim() || "this doc"} onChoose={(c) => void answer(c)} />}

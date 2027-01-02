@@ -53,6 +53,7 @@ const opened = (d: Draft, rows: CopyRow[], over: Partial<Props> = {}) =>
 
 const hintOf = (h: string) => /id="([^"]*-text-hint)"/.exec(h)?.[1];
 
+const UNREAD = "StackADE can't read your instructions folder: access to it is denied. The copies made from its docs stay as they are.";
 const PUT_BACK = "Put the doc&#x27;s text back";
 const USE_COPY = "Use this copy&#x27;s text";
 
@@ -88,6 +89,21 @@ describe("InstructionsPage", () => {
     const h = page({ view: view({ project_note: "Ubuntu is stopped." }) });
     expect(h).toContain("Ubuntu is stopped.");
     expect(h).not.toContain("New doc for this project");
+  });
+  // #848: the person's own folder is there and can't be read, so the page knows nothing about its docs.
+  it("renders a user_note where a project's note shows, with no No docs yet. and no New doc beside it", () => {
+    const h = page({ view: view({ user_note: UNREAD, project_docs: [docView("style")] }) });
+    expect(h).toMatch(/Every project<\/h3><p class="doclist__note">StackADE can&#x27;t read your instructions folder: access to it is denied\. [^<]*<\/p><\/section>/);
+    expect(h).not.toContain("No docs yet.");
+    expect(h).not.toContain("New doc for every project");
+    expect(h).toContain("New doc for this project");
+  });
+  it("offers a doc to pick or start only where a folder can be read", () => {
+    const pick = "Pick a doc, or start a new one.";
+    expect(page({ view: view({ user_note: UNREAD }) })).toContain(pick);
+    expect(page({ view: view({ project_note: "Ubuntu is stopped." }) })).toContain(pick);
+    expect(page({ view: view({ user_note: UNREAD, project_note: "Ubuntu is stopped." }) })).not.toContain(pick);
+    expect(page({ view: view({ user_note: UNREAD, project: undefined }), project: null, projects: [] })).not.toContain(pick);
   });
   it("renders both fix buttons for a changed_outside row with fixes, and none for in_sync, an orphan, or a row without fixes", () => {
     const fix = opened(draft(), [row({ state: "changed_outside", fixes: true })]);
@@ -149,6 +165,25 @@ describe("InstructionsPage", () => {
     expect(there).not.toMatch(/<button type="submit"[^>]*aria-describedby/);
     expect(there).not.toMatch(/aria-disabled="true"[^>]*>Delete…</);
   });
+  // #848: the file is there for all the page knows, so Delete… stays and answers why it can't.
+  it("says over the form why the doc's folder can't be read, tells Save's reader so, and lists no copies", () => {
+    const line = "The folder can't be read.";
+    const h = opened(draft({ body: "typed" }), [], { view: view(), unread: line });
+    const id = /<p id="([^"]+)" class="instructions__problem">The folder can&#x27;t be read\.<\/p>/.exec(h)?.[1];
+    expect(id).toBeDefined();
+    expect(h).toMatch(new RegExp(`<button type="submit"[^>]*aria-describedby="${id}"[^>]*>Save<`));
+    expect(h).toContain(">Delete…<");
+    expect(h).not.toMatch(/aria-disabled="true"[^>]*>Delete…</);
+    expect(h).not.toContain("Loads in");
+  });
+  it("shows a refused preview's reason in the bar over the page, beside an Undo that stays", () => {
+    const reason = "Couldn't prepare the change: another program holds the file.";
+    const h = page({ refused: reason, status: { text: "Copies updated.", undo: noop } });
+    expect(h).toMatch(/<div class="instructions__bar"><p class="instructions__bar-text">Couldn&#x27;t prepare the change: another program holds the file\.<\/p>/);
+    expect(h).toContain(">Undo<");
+    expect(page({ refused: reason })).toContain("instructions__bar");
+    expect(page()).not.toContain("instructions__bar");
+  });
   it("outlines that line in forced colors, where its fill and bar are gone", () => {
     const css = readFileSync(new URL("./instructions.css", import.meta.url), "utf8");
     expect(css.slice(css.indexOf("@media (forced-colors: active)"))).toMatch(/\.instructions__problem,[^{}]*\{\s*outline: 1px solid CanvasText;/);
@@ -175,6 +210,11 @@ describe("CopiesReview", () => {
     expect(h).toContain("A file changed since this preview. Reload it to see the change.");
     expect(h).toContain(">Reload<");
     expect(h).not.toContain(">Apply<");
+  });
+  it("says in the sheet why a Reload was refused, and keeps Reload (#848)", () => {
+    const h = sheet({ conflict: true, refused: "Couldn't prepare the change: access to it is denied." });
+    expect(h).toContain('<p class="instructions-sheet__conflict">Couldn&#x27;t prepare the change: access to it is denied.</p>');
+    expect(h).toContain(">Reload<");
   });
   it("says why a refused file can't change, and offers no working Apply", () => {
     const refusedFile = { ...COPIES_PREVIEW.files[0]!, path: "C:/p/.claude/rules/stackade-a.md", diff: "", status: { kind: "refused" as const, reason: "readOnly" as const, detail: "it is read-only" } };

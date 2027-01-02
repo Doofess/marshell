@@ -4,7 +4,7 @@ import type { LibraryDoc } from "../../generated/LibraryDoc";
 import type { LibraryView } from "../../generated/LibraryView";
 import type { ProjectInfo } from "../../generated/ProjectInfo";
 import { draftOf } from "./instructionsModel";
-import { type Action, conflictLine, deletedDoc, draftToSave, fieldOf, goneLine, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, type State, undoRefusedAnnouncement } from "./instructionsState";
+import { type Action, conflictLine, deletedDoc, draftToSave, fieldOf, goneLine, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, type State, undoRefusedAnnouncement, unreadLine } from "./instructionsState";
 
 const doc = (name: string, body = "text\n"): LibraryDoc => ({ name, scope: "user", path: `~/${name}.md`, description: "d", clis: ["claude"], globs: [], enabled: true, body, hash: "h1" });
 const view = (...docs: LibraryDoc[]): LibraryView => ({ user_docs: docs.map((d) => ({ doc: d, rows: [] })), project_docs: [], user_orphans: [], project_orphans: [], out_of_date: 0, changed_outside: 0, found: ["claude"] });
@@ -174,6 +174,72 @@ describe("an open doc whose file is gone from a fresh view", () => {
   });
 });
 
+// #848: a folder that can't be read lists no docs, which says nothing about the open one's file.
+describe.each(["user", "project"] as const)("an open doc of a %s folder that can't be read", (scope) => {
+  const app = "C:/dev/app";
+  const note = "StackADE can't read the folder: access to it is denied.";
+  const of = (...docs: LibraryDoc[]): LibraryView => {
+    const rows = docs.map((d) => ({ doc: { ...d, scope }, rows: [] }));
+    return { ...view(), ...(scope === "user" ? { user_docs: rows } : { project_docs: rows }) };
+  };
+  const unreadView: LibraryView = { ...view(), ...(scope === "user" ? { user_note: note } : { project_note: note }) };
+  const load = (s: State, v: LibraryView, at = 1): State => instructionsReducer(s, { type: "viewLoaded", view: v, project: app, at });
+  const openDoc = (): State => instructionsReducer(load(initialState(projects, app), of(doc("Api"), doc("Web"))), { type: "open", scope, name: "Api" });
+
+  it("keeps its unsaved edits under the reason, and is never called gone", () => {
+    const s = load(dirty(openDoc()), unreadView);
+    expect(s.draft?.body).toBe("changed\n");
+    expect(unreadLine(s)).toBe(note);
+    expect(goneLine(s)).toBeNull();
+    expect(unreadLine(openDoc())).toBeNull();
+  });
+  it("is saved as the edit it is, never as a new file, over a fresh read too", () => {
+    const s = load(dirty(openDoc()), unreadView);
+    expect(draftToSave(s)).toMatchObject({ body: "changed\n", oldName: "Api", hash: "h1" });
+    expect(draftToSave(dirty(openDoc()), unreadView)).toMatchObject({ oldName: "Api", hash: "h1" });
+  });
+  it("stays open with nothing unsaved, and closes without asking", () => {
+    const s = load(openDoc(), unreadView);
+    expect(s.open).toEqual({ scope, name: "Api" });
+    expect(s.draft).toEqual(draftOf({ ...doc("Api"), scope }));
+    expect(unreadLine(s)).toBe(note);
+    expect(isDirtyNow(s)).toBe(false);
+    expect(saveNeeded(s)).toBe(false);
+    expect(instructionsReducer(s, { type: "closeAsked" }).closed).toBe(true);
+    expect(load(s, unreadView).open?.name).toBe("Api");
+  });
+  it("asks before it closes once it is edited there", () => {
+    const s = dirty(load(openDoc(), unreadView));
+    expect(isDirtyNow(s)).toBe(true);
+    expect(instructionsReducer(s, { type: "closeAsked" }).asking).toEqual({ kind: "close" });
+  });
+  it("goes on as before once the folder is read again", () => {
+    const edited = load(load(dirty(openDoc()), unreadView), of(doc("Api")));
+    expect(unreadLine(edited)).toBeNull();
+    expect(edited.draft?.body).toBe("changed\n");
+    expect(draftToSave(edited)).toMatchObject({ oldName: "Api", hash: "h1" });
+    // With nothing unsaved it follows the file, and closes when the file is gone by then.
+    const clean = load(openDoc(), unreadView);
+    expect(load(clean, of({ ...doc("Api", "teammate\n"), hash: "h2" })).draft?.body).toBe("teammate\n");
+    expect(load(clean, of(doc("Web"))).open).toBeNull();
+    // An edited one whose file is gone by then is gone as any other.
+    expect(goneLine(load(load(dirty(openDoc()), unreadView), of(doc("Web"))))).not.toBeNull();
+  });
+  it("drops a refused save's reason once the folder is read again, and not before", () => {
+    const s = load(dirty(openDoc()), unreadView);
+    const refused = instructionsReducer(s, { type: "saveRefused", message: note, docRev: s.docRev });
+    expect(load(refused, unreadView).errors).toEqual({ save: note });
+    expect(load(refused, of(doc("Api"))).errors).toEqual({});
+  });
+  it("leaves a doc of the other folder to its own rules", () => {
+    const other = scope === "user" ? "project" : "user";
+    const both: LibraryView = { ...view(doc("Mine")), project_docs: [{ doc: { ...doc("Mine"), scope: "project" }, rows: [] }] };
+    const s = load(dirty(instructionsReducer(load(initialState(projects, app), both), { type: "open", scope: other, name: "Mine" })), unreadView);
+    expect(unreadLine(s)).toBeNull();
+    expect(goneLine(s)).not.toBeNull();
+  });
+});
+
 // #845: only a file that goes without the person keeps its doc open; the one they delete here closes.
 describe("the person's own Delete…", () => {
   const app = "C:/dev/app";
@@ -224,6 +290,37 @@ describe("the person's own Delete…", () => {
     const s = instructionsReducer(dirty(opened()), { type: "reviewShown", title: "Update the copies", preview });
     const r = refreshed(instructionsReducer(s, { type: "applied", snapshot: "snap1", deleted: deletedDoc(s) }), doc("Web"));
     expect(r.draft?.body).toBe("changed\n");
+  });
+});
+
+// #848: the reason was only read out.
+describe("a refused preview", () => {
+  const text = "Couldn't prepare the change: another program holds the file.";
+  const refuse = (s: State, at = 3): State => instructionsReducer(s, { type: "refused", text, at });
+  const seen = (s: State, at: number): State => instructionsReducer(s, { type: "viewLoaded", view: view(doc("Api"), doc("Web")), project: "C:/dev/app", at });
+
+  it("leaves its reason on the page, and the draft and the Undo as they are", () => {
+    const before = instructionsReducer(dirty(opened()), { type: "applied", snapshot: "snap1", deleted: null });
+    const s = refuse(before);
+    expect(s.refused?.text).toBe(text);
+    expect(s.draft).toBe(before.draft);
+    expect(s.status?.snapshot).toBe("snap1");
+  });
+  it("keeps it over the answer to a read asked before, and drops it on one asked after", () => {
+    expect(seen(refuse(opened()), 3).refused?.text).toBe(text);
+    expect(seen(refuse(opened()), 4).refused).toBeNull();
+    const s = refuse(opened());
+    const reloaded = (at: number): State => instructionsReducer(s, { type: "reloaded", view: view(doc("Api")), project: s.project, at, docRev: s.docRev });
+    expect(reloaded(3).refused?.text).toBe(text);
+    expect(reloaded(4).refused).toBeNull();
+  });
+  it("drops it once a preview shows, another doc opens, a save lands or copies change", () => {
+    const s = refuse(opened());
+    const preview = { changeset_id: "c", files: [] } as unknown as ConfigPreview;
+    expect(instructionsReducer(s, { type: "reviewShown", title: "Review", preview }).refused).toBeNull();
+    expect(instructionsReducer(s, { type: "open", scope: "user", name: "Web" }).refused).toBeNull();
+    expect(instructionsReducer(s, savedFrom(s, view(doc("Api"), doc("Web")), "Api", 4)).refused).toBeNull();
+    expect(instructionsReducer(s, { type: "applied", snapshot: "snap2", deleted: null }).refused).toBeNull();
   });
 });
 

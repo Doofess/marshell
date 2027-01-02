@@ -10,7 +10,7 @@ import "./instructionsSheet.css";
  * the title, never on Apply. A changed file stops Apply: Reload or Cancel only. A preview with no file has nothing to apply,
  * and one the core can't apply (a refused file, said by path) greys Apply out.
  */
-export function CopiesReview({ title, preview, busy, conflict, onApply, onCancel, onReload }: { title: string; preview: ConfigPreview; busy: boolean; conflict: boolean; onApply: () => void; onCancel: () => void; onReload: () => void }) {
+export function CopiesReview({ title, preview, busy, conflict, refused = null, onApply, onCancel, onReload }: { title: string; preview: ConfigPreview; busy: boolean; conflict: boolean; /** Why Reload was refused: the page's own line for it is behind the sheet. */ refused?: string | null; onApply: () => void; onCancel: () => void; onReload: () => void }) {
   const id = useId();
   const dialog = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -24,6 +24,7 @@ export function CopiesReview({ title, preview, busy, conflict, onApply, onCancel
       </h2>
       <div className="instructions-sheet__body" role="region" aria-label="Changes to review" tabIndex={0}>
         {conflict && <p className="instructions-sheet__conflict">A file changed since this preview. Reload it to see the change.</p>}
+        {refused !== null && <p className="instructions-sheet__conflict">{refused}</p>}
         {nothing ? <p className="instructions-sheet__note">Nothing to update: the copies are up to date.</p> : <FileDiffs preview={preview} prefix="Exact changes to" />}
         {preview.files.map((f) =>
           f.status.kind === "refused" ? (
