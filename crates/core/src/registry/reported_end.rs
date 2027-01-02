@@ -11,8 +11,10 @@
 //! - A `Stop` that comes while a subagent still works is no Done (#813, `antigravity::turns`): the row waits for the turn
 //!   that it wakes. Where that one never comes, a report ends the wait: `done` and `error` as what they say, `idle` as cut
 //!   short, or after a subagent's permission as the Done of the turn in front. With no report either, it is Done a while
-//!   after the last subagent's end, as for Claude Code. A message, another conversation, live status off and the harness's
-//!   exit end it with no Done. Beside a command alone a `Stop` is Done.
+//!   after the last subagent's end, as for Claude Code, or after an answer that nothing follows, as a no to a subagent
+//!   beside a command that runs on: then it is the Done of the turn in front too. A subagent that speaks after such a Done
+//!   has the row wait again. A message, another conversation, live status off and the harness's exit end it with no Done.
+//!   Beside a command alone a `Stop` is Done.
 //! - `working` after a wait that followed a `Stop` means that it goes on, though its hook comes later or, for a subagent,
 //!   never.
 //!
@@ -21,7 +23,7 @@
 
 use super::joined::{HOOK_COMES_LATE, said, waits};
 use super::program_status::now_ms;
-use super::question::Said;
+use super::question::{Said, Typed};
 use super::{Entry, Registry, Reporter, ViewSource, turns};
 use crate::agents::antigravity::status::{PLAN_TO_REVIEW, asks_for_review, reviewing};
 use crate::agents::common::{WAITING_PHRASE, blank};
@@ -283,9 +285,11 @@ impl Entry {
         } else {
             "Thinking"
         };
+        // One that a message forgot is back once it has spoken, with no `Stop` that left it at work.
+        let beside_a_subagent = self.joined.end.works_on || self.joined.agy_turns.has_subagents();
         if let Some(live) = &mut self.hooked {
-            // Told and counted by now. A no to what its subagent asks next gives the row this one again.
-            if self.joined.end.works_on && live.state == LiveState::Done {
+            // Told and counted by now. A no to what its subagent asks gives the row this one again.
+            if beside_a_subagent && live.state == LiveState::Done {
                 self.joined.finished = Some(Said::of(live));
                 self.joined.end.uncounted = false;
             }
@@ -296,27 +300,64 @@ impl Entry {
         }
     }
 
-    /// Whether the row waits for a subagent, and none is known to work any more.
+    /// Whether the row says, or is about to say, that work goes on after the parent's `Stop`, and no subagent is known to work
+    /// any more. It may still ask what the person just answered, also in place of a Done: the time after which that wait ends
+    /// starts with their key, which comes before the report of it.
     pub(super) fn awaits_its_parents_end(&self) -> bool {
-        self.joined.end.works_on && self.joined.agy_turns.none_works() && !self.asks_something()
+        let end = &self.joined.end;
+        let asks_since_its_done = self.done_ms().is_some() && self.asks_something();
+        (end.works_on || end.resumed || asks_since_its_done) && self.joined.agy_turns.none_works()
     }
 
     /// Nothing came for a while since (`Registry::settle_subagent_wait`). The parent may still be woken, by a command too, so
     /// what it left stays known.
     pub(super) fn parent_isnt_woken(&mut self) {
-        let woken = self.joined.agy_turns.left_at_work();
+        let refused = self.joined.agy_turns.give_up();
+        let woken = self.joined.agy_turns.left_at_work() && !refused;
+        // The Done of a turn whose subagent was refused is told once, also where a report gave it to the row before. One that
+        // background work brought told nothing as it showed, and tells nothing as it comes back either.
+        let told = self.joined.finished.clone().filter(|_| !self.joined.end.uncounted);
+        if let Some(told) = told.filter(|_| refused) {
+            self.joined.counted = Some((told.state, told.since_ms));
+            self.joined.end.resumed = false;
+            self.put_under(told);
+            return;
+        }
+        // Of this moment and not its `Stop`'s: what came before the person's answer counts as seen by them
+        // (`notify::engine`).
         let done = said(LiveState::Done, "Done", now_ms());
         self.ends_as(Said { woken, ..done });
     }
 
-    fn asks_something(&self) -> bool {
+    /// A subagent of Antigravity spoke after StackADE had ended the wait for it: the row waits again. True when it changed.
+    pub(super) fn subagent_works_after_all(&mut self, now_ms: u64) -> bool {
+        let works = self.joined.agy_turns.works_after_all();
+        if !works || self.done_ms().is_none() {
+            return false;
+        }
+        self.goes_on(now_ms);
+        self.show_status()
+    }
+
+    pub(super) fn asks_something(&self) -> bool {
         self.agent_prompt || self.reports_a_wait() || self.info.live.as_ref().is_some_and(waits)
     }
 
-    /// The person typed Enter. Call it before the key answers anything on the row.
-    pub(super) fn enter_typed(&mut self) {
+    /// The person typed `typed`. Call it before the key answers anything on the row. True where the wait for Antigravity's
+    /// subagents may be over by it, and nothing else may say so.
+    pub(super) fn key_at_subagents(&mut self, typed: Typed) -> bool {
         let asked = self.asks_something();
-        self.joined.agy_turns.enter_typed(asked);
+        let turns = &mut self.joined.agy_turns;
+        let answers = asked && typed != Typed::Step;
+        // The hook of the one that asks may have been lost.
+        let ends = answers || (typed == Typed::Answer && turns.has_subagents());
+        if typed == Typed::Answer {
+            turns.enter_typed(asked);
+        }
+        if answers {
+            turns.answered();
+        }
+        ends
     }
 
     fn ends_as(&mut self, end: Said) {

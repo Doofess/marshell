@@ -795,22 +795,23 @@ async fn fold_live_with(
 
 /// Where the row of `by`'s tab waits for subagents and the last one has ended, ends that wait once `subagent_wait` has
 /// passed with nothing after it (`Registry::settle_subagent_wait`).
-fn end_wait_later(st: &AppState, by: Reporter<'_>) {
-    if !st.registry().awaits_subagents_end(by) {
+pub(super) fn end_wait_later(st: &AppState, by: Reporter<'_>) {
+    let Some(timed) = st.registry().time_subagent_wait(by) else {
         return;
-    }
+    };
     let st = st.clone();
     let tab = by.tab_id.to_string();
     // As the Done's timer: only the wait of the process that armed it.
     let generation = by.generation;
     tokio::spawn(async move {
         tokio::time::sleep(st.subagent_wait()).await;
-        st.registry().settle_subagent_wait(Reporter {
+        let by = Reporter {
             tab_id: &tab,
             generation,
             agent: None,
             session: None,
-        });
+        };
+        st.registry().settle_subagent_wait(by, timed);
     });
 }
 

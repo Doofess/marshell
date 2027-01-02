@@ -434,10 +434,11 @@ mod tests {
             let panel = || reg.subscribe().borrow().shell_panel.clone().unwrap();
             assert_eq!(panel().turns.finished - panel().turns.seen, 1, "{before}");
             match before {
-                "Esc" => reg.note_typed("a", Typed::Esc),
                 "a message" => hook(&reg, "s1", MESSAGE),
                 "another session" => hook(&reg, "s2", MESSAGE),
-                _ => reg.note_typed("a", Typed::Text),
+                key => {
+                    reg.note_typed("a", if key == "Esc" { Typed::Esc } else { Typed::Text });
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
             let moved_ms = super::super::program_status::now_ms();

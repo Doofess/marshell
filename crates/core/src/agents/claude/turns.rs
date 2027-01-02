@@ -5,17 +5,19 @@
 //!
 //! - **The turn's own first prompt says who started it,** by its `prompt_id`, which the turn's `Stop` has too. The last
 //!   prompt seen doesn't: a notification that arrives inside a typed turn has that turn's id.
-//! - **A scheduled prompt has the words it was given,** and nothing that marks it: the `Stop` before it listed them, with
-//!   the time they were due. It fires once, and the same words again are a message.
+//! - **A scheduled prompt has the words it was given,** and nothing that marks it: the `Stop` before it listed them, a long
+//!   one's beginning, with the time they were due. It fires once, and the same words again are a message.
 //! - **A message typed into a woken turn makes it the person's,** who waits for an answer. One that no tool call took in
 //!   runs next, as a turn with an id of its own and no prompt's event. Several may wait.
-//! - **After a `Stop` that left a subagent at work,** the Done to come is the subagent's, unless a message came since.
+//! - **So does an answer** to its question or a yes to its plan, after which the turn goes on with its id.
+//! - **After a `Stop` that left a subagent at work,** the Done to come is the subagent's, unless a message came since, or an
+//!   Esc, an API error or StackADE itself ended the wait.
 //! - **A Done of the person's that never showed is owed:** it is held for a moment (`Registry::hold_done`), and background
 //!   work may start the next turn in it. The next Done is theirs then.
 //!
 //! Whatever isn't known to be background work is the person's: a Done told once too often is the smaller mistake.
 
-use crate::agents::claude::status::running_subagents;
+use crate::agents::claude::status::{asks_the_person, running_subagents};
 use crate::agents::common::{fingerprint, str_at};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -27,19 +29,61 @@ const NOTIFICATION: &str = "<task-notification>";
 /// cross.
 const KEPT: usize = 8;
 
-/// What is kept of a prompt, never its text.
+/// How long before its time a one-shot prompt may be sent that is due on a full or a half hour (Claude Code's docs, "When a
+/// one-shot task runs early"). Whether the time in the list has that in it they don't say.
+const EARLY_MS: u64 = 90_000;
+
+/// What is kept of a scheduled prompt to know it by, never its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Prompt {
-    notification: bool,
-    words: u64,
+struct Words {
+    /// The fingerprint of what the list has.
+    listed: u64,
+    cut: Option<Cut>,
 }
 
-impl Prompt {
-    pub fn of(text: &str) -> Self {
+/// How many characters of a prompt the list has at most (Claude Code's docs).
+const CAP: usize = 1000;
+
+/// A prompt that the list has only the beginning of: a longer one ends in `… [+N chars]` there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Cut {
+    /// The fingerprint of its beginning, which has this many bytes.
+    beginning: u64,
+    bytes: usize,
+    /// How many characters the whole has, as JavaScript counts them.
+    chars: usize,
+}
+
+fn js_chars(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+impl Words {
+    fn of(listed: &str) -> Self {
+        let cut = || {
+            let (beginning, more) = listed.strip_suffix(" chars]")?.rsplit_once("… [+")?;
+            // A shorter one is the whole prompt, which ends like that itself: any message as long would be taken for it.
+            if js_chars(listed) < CAP {
+                return None;
+            }
+            Some(Cut {
+                beginning: fingerprint(beginning),
+                bytes: beginning.len(),
+                chars: js_chars(beginning).checked_add(more.parse().ok()?)?,
+            })
+        };
         Self {
-            notification: text.starts_with(NOTIFICATION),
-            words: fingerprint(text),
+            listed: fingerprint(listed),
+            cut: cut(),
         }
+    }
+
+    fn are(&self, prompt: &str) -> bool {
+        let begins = |cut: Cut| {
+            let beginning = prompt.get(..cut.bytes).map(fingerprint);
+            beginning == Some(cut.beginning) && js_chars(prompt) == cut.chars
+        };
+        self.listed == fingerprint(prompt) || self.cut.is_some_and(begins)
     }
 }
 
@@ -53,10 +97,20 @@ enum Start {
 /// A prompt that Claude Code will send itself, as its last `Stop` listed it.
 #[derive(Debug)]
 struct Scheduled {
-    words: u64,
+    words: Words,
     due_ms: u64,
+    /// It may be sent `EARLY_MS` before that.
+    early: bool,
     /// It was sent. The same words again are a message, whatever a later list says of this time.
     fired: bool,
+}
+
+/// Whether `cron`, due at `due_ms`, is a one-shot for a full or a half hour. Its schedule has the minute in the person's own
+/// time, and a time that was moved already is on no quarter of an hour, where every time zone has those.
+fn may_be_early(cron: &Value, due_ms: u64) -> bool {
+    let minute = str_at(cron, "/schedule").and_then(|schedule| schedule.split_whitespace().next());
+    let minute = minute.and_then(|minute| minute.parse::<u8>().ok());
+    cron["recurring"] == false && matches!(minute, Some(0 | 30)) && due_ms.is_multiple_of(15 * 60_000)
 }
 
 /// The turns of the session a tab follows, as far as they say who started the next one that ends.
@@ -95,9 +149,12 @@ impl Turns {
         !std::mem::take(&mut self.owed) && woken
     }
 
-    /// `done_comes`, for the Done StackADE sets itself when the last subagent has ended and nothing came after it.
+    /// `done_comes`, for the Done StackADE sets itself when the last subagent has ended and nothing came after it. It is the
+    /// one that the last `Stop` left to come.
     pub fn wait_ends(&mut self) -> bool {
-        self.done_comes(self.only_subagents_left())
+        let woken = self.only_subagents_left();
+        self.handed_over = false;
+        self.done_comes(woken)
     }
 
     /// Whether what the last `Stop` left is a subagent's alone: no message came since, and none waits.
@@ -105,9 +162,9 @@ impl Turns {
         self.handed_over && self.behind == 0
     }
 
-    /// Folds in hook event `body`, which came at `now_ms` and whose prompt is `prompt`. True for a main `Stop` whose turn
-    /// background work started.
-    pub fn hear(&mut self, body: &Value, prompt: Option<Prompt>, now_ms: u64) -> bool {
+    /// Folds in hook event `body`, which came at `now_ms` and whose prompt is `prompt`, of which nothing is kept. True for a
+    /// main `Stop` whose turn background work started.
+    pub fn hear(&mut self, body: &Value, prompt: Option<&str>, now_ms: u64) -> bool {
         // A subagent's events have its parent's session.
         if body.get("agent_id").is_some() {
             return false;
@@ -123,17 +180,32 @@ impl Turns {
         let turn = str_at(body, "/prompt_id");
         match event {
             Some("UserPromptSubmit") => self.prompted(turn, prompt, now_ms),
+            Some("PostToolUse") if asks_the_person(&body["tool_name"]) => self.answered(turn),
             Some("PreToolUse" | "PostToolUse" | "PostToolBatch" | "PermissionRequest") => self.runs(turn),
             Some("Stop") => return self.stopped(turn, body),
+            // StackADE installs no `Interrupt` hook: an Esc is the report `idle` there.
+            Some("Interrupt" | "StopFailure") => self.cut_short(),
             _ => {}
         }
         false
     }
 
-    fn prompted(&mut self, turn: Option<&str>, prompt: Option<Prompt>, now_ms: u64) {
+    /// The turn is over and no `Stop` follows, so what the last one left is no later turn's. A notification marks its own.
+    pub fn cut_short(&mut self) {
+        self.handed_over = false;
+    }
+
+    /// The person answered what `turn` asked them, a question or its plan, and waits for what comes next.
+    fn answered(&mut self, turn: Option<&str>) {
+        self.runs(turn);
+        self.note(turn, Start::Person);
+        self.handed_over = false;
+    }
+
+    fn prompted(&mut self, turn: Option<&str>, prompt: Option<&str>, now_ms: u64) {
         let first = self.start_of(turn).is_none();
         let scheduled = prompt.is_some_and(|prompt| self.fires(prompt, now_ms));
-        if prompt.is_some_and(|prompt| prompt.notification) {
+        if prompt.is_some_and(|prompt| prompt.starts_with(NOTIFICATION)) {
             if first {
                 self.note(turn, Start::Background);
             }
@@ -149,8 +221,9 @@ impl Turns {
     }
 
     /// Whether `prompt` has the words of a scheduled one that is due, which is used up then.
-    fn fires(&mut self, prompt: Prompt, now_ms: u64) -> bool {
-        let is_it = |next: &&mut Scheduled| !next.fired && next.due_ms <= now_ms && next.words == prompt.words;
+    fn fires(&mut self, prompt: &str, now_ms: u64) -> bool {
+        let is_due = |next: &Scheduled| next.due_ms <= now_ms + if next.early { EARLY_MS } else { 0 };
+        let is_it = |next: &&mut Scheduled| !next.fired && is_due(next) && next.words.are(prompt);
         let due = self.scheduled.iter_mut().find(is_it);
         due.map(|next| next.fired = true).is_some()
     }
@@ -176,11 +249,17 @@ impl Turns {
         self.messaged = false;
         let crons = body.get("session_crons").and_then(Value::as_array);
         let scheduled = |cron: &Value| {
-            let words = fingerprint(cron.get("prompt")?.as_str()?);
+            let words = Words::of(cron.get("prompt")?.as_str()?);
             let due_ms = cron.get("next_fire_at")?.as_u64()?;
             let is_it = |last: &&Scheduled| last.words == words && last.due_ms == due_ms;
             let fired = self.scheduled.iter().filter(is_it).any(|last| last.fired);
-            Some(Scheduled { words, due_ms, fired })
+            let early = may_be_early(cron, due_ms);
+            Some(Scheduled {
+                words,
+                due_ms,
+                early,
+                fired,
+            })
         };
         self.scheduled = crons.into_iter().flatten().filter_map(scheduled).collect();
         woken

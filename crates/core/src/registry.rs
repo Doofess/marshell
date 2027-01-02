@@ -1205,19 +1205,22 @@ impl Entry {
         }
     }
 
-    /// Whether the row waits for subagents, and the last one has ended: Claude Code's, or Antigravity's (#813).
+    /// Whether the row waits for subagents, and the last one has ended: Claude Code's, or Antigravity's (#813). Antigravity's
+    /// row may still show what the person just answered, or a Done from before it.
     fn awaits_subagents_end(&self) -> bool {
         let none_works = if self.reports_its_ends() {
             self.awaits_its_parents_end()
         } else {
-            self.waiting && self.running.is_empty()
+            self.waiting && self.running.is_empty() && self.works()
         };
-        none_works
-            && self.info.state == SessionState::Running
-            && self
-                .hooked
-                .as_ref()
-                .is_some_and(|live| live.state == LiveState::Working)
+        none_works && self.info.state == SessionState::Running
+    }
+
+    /// Whether the row says Working, as the hooks leave it.
+    fn works(&self) -> bool {
+        self.hooked
+            .as_ref()
+            .is_some_and(|live| live.state == LiveState::Working)
     }
 
     /// Forgets what the old process reported: its live status, its output activity and the note
@@ -1308,9 +1311,6 @@ impl Entry {
             .ok()
             .map(|d| d.as_millis() as u64);
         self.last_input_ms = now_ms;
-        if typed == Typed::Answer {
-            self.enter_typed();
-        }
         // By what the row shows, before the key answers anything there.
         let dismissed = typed == Typed::Esc && self.plan_dismissed();
         let answered = self.answered_by(typed, now_ms.unwrap_or(0)) | dismissed;
@@ -2874,26 +2874,29 @@ impl Registry {
     }
 
     /// The person typed `typed` into the session: a bell in the next second is its echo, they have seen whatever asked for
-    /// their attention, and an answer key ends a permission request (`Entry::answered_by`). Broadcasts only on a change.
-    pub fn note_typed(&self, tab_id: &str, typed: Typed) {
+    /// their attention, and an answer key ends a permission request (`Entry::answered_by`). Broadcasts only on a change. True
+    /// where the key may have ended the wait for subagents, whose time starts then (`time_subagent_wait`).
+    pub fn note_typed(&self, tab_id: &str, typed: Typed) -> bool {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
             // The shell panel's shell is no row, so its keys answer nothing, but it takes a plan to the row it may become, and
             // who its next Done is of.
-            if let Some(panel) = state.panel.as_mut().filter(|e| e.info.tab_id == tab_id) {
-                match typed {
-                    Typed::Esc => {
+            return state
+                .panel
+                .as_mut()
+                .filter(|e| e.info.tab_id == tab_id)
+                .is_some_and(|panel| {
+                    if typed == Typed::Esc {
                         panel.plan_dismissed();
                     }
-                    Typed::Answer => panel.enter_typed(),
-                    _ => {}
-                }
-            }
-            return;
+                    panel.key_at_subagents(typed)
+                });
         };
+        let wait_may_end = entry.key_at_subagents(typed);
         if entry.typed(typed) {
             self.tx.send_replace(state.snapshot());
         }
+        wait_may_end
     }
 
     /// Whether the agent shows its own prompt that only the person can answer in the terminal (Antigravity's status
@@ -3369,25 +3372,32 @@ impl Registry {
         }
     }
 
-    /// Reports whether an open Running row, or the shell panel's shell, is still waiting for subagents with none left in
-    /// its running set, while it runs the process `by` came from (`Reporter`). Reads under the state lock and changes
-    /// nothing.
-    pub fn awaits_subagents_end<'a>(&self, by: impl Into<Reporter<'a>>) -> bool {
+    /// Starts the time after which a wait for subagents ends by itself, where an open Running row, or the shell panel's
+    /// shell, is in one and no subagent is known to work any more, while it runs the process `by` came from (`Reporter`).
+    /// The moment it started is what `settle_subagent_wait` knows it by; None where there is no such wait. Called at each
+    /// event, so it starts again with the last one, and a time that an earlier wait started ends no later one.
+    pub fn time_subagent_wait<'a>(&self, by: impl Into<Reporter<'a>>) -> Option<Instant> {
         let mut state = self.state.lock().unwrap();
-        state
-            .reported_by_mut(by.into())
-            .is_some_and(|entry| entry.awaits_subagents_end())
+        let entry = state.reported_by_mut(by.into())?;
+        if entry.awaits_subagents_end() {
+            entry.joined.timed = Some(Instant::now());
+            return entry.joined.timed;
+        }
+        None
     }
 
-    /// Ends the wait for subagents when none remain: sets Done and its time on an open Running
+    /// Ends the wait for subagents whose time started at `timed` when none remain: sets Done and its time on an open Running
     /// row still Working and waiting. Broadcasts once and returns true on a change;
     /// otherwise changes nothing and returns false. Only while the tab runs the process whose wait it ends (`Reporter`):
     /// a timer the old process armed, firing after a Restart, leaves the new process's wait alone (#423).
-    pub fn settle_subagent_wait<'a>(&self, by: impl Into<Reporter<'a>>) -> bool {
+    pub fn settle_subagent_wait<'a>(&self, by: impl Into<Reporter<'a>>, timed: Instant) -> bool {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.reported_by_mut(by.into())
+            && entry.joined.timed == Some(timed)
             && entry.awaits_subagents_end()
+            && entry.works()
+            && !(entry.reports_its_ends() && entry.asks_something())
         {
             if entry.reports_its_ends() {
                 entry.parent_isnt_woken();
@@ -6448,6 +6458,17 @@ mod tests {
         );
     }
 
+    /// Whether the time after which the wait in "a" ends has something to end.
+    fn awaits_end(reg: &Registry) -> bool {
+        reg.time_subagent_wait("a").is_some()
+    }
+
+    /// That time is over at once. True where it ended the wait.
+    fn settle_wait(reg: &Registry) -> bool {
+        let timed = reg.time_subagent_wait("a");
+        timed.is_some_and(|timed| reg.settle_subagent_wait("a", timed))
+    }
+
     #[test]
     fn a_subagents_tool_events_keep_the_wait() {
         use crate::agents::common::WAITING_PHRASE;
@@ -6487,8 +6508,8 @@ mod tests {
                 "hook_event_name": "SubagentStop", "agent_id": "x"
             }),
         );
-        assert!(reg.awaits_subagents_end("a"));
-        assert!(reg.settle_subagent_wait("a"));
+        assert!(awaits_end(&reg));
+        assert!(settle_wait(&reg));
         assert_eq!(row(&reg, "a").live.unwrap().state, LiveState::Done);
     }
 
@@ -6517,7 +6538,7 @@ mod tests {
             &reg,
             serde_json::json!({ "hook_event_name": "SubagentStop", "agent_id": "x" }),
         );
-        assert!(reg.settle_subagent_wait("a"));
+        assert!(settle_wait(&reg));
         let done = row(&reg, "a").live.unwrap();
         assert_eq!((done.phrase.as_str(), done.detail), ("Done", None));
     }
@@ -6533,13 +6554,13 @@ mod tests {
                 "hook_event_name": "SubagentStop", "agent_id": "x"
             }),
         );
-        assert!(reg.awaits_subagents_end("a"));
+        assert!(awaits_end(&reg));
         fold_claude_event(&reg, serde_json::json!({ "hook_event_name": "UserPromptSubmit" }));
         let thinking = row(&reg, "a").live.unwrap();
         assert_eq!(thinking.state, LiveState::Working);
         assert_eq!(thinking.phrase, "Thinking");
-        assert!(!reg.awaits_subagents_end("a"));
-        assert!(!reg.settle_subagent_wait("a"));
+        assert!(!awaits_end(&reg));
+        assert!(!settle_wait(&reg));
     }
 
     #[test]
@@ -6548,8 +6569,8 @@ mod tests {
         reg.reserve("a", relaunch("A"));
         stop_with_running_subagent(&reg);
         let mut rx = reg.subscribe();
-        assert!(!reg.awaits_subagents_end("a"));
-        assert!(!reg.settle_subagent_wait("a"));
+        assert!(!awaits_end(&reg));
+        assert!(!settle_wait(&reg));
         assert_eq!(row(&reg, "a").live.unwrap().state, LiveState::Working);
         assert!(!rx.has_changed().unwrap());
 
@@ -6558,21 +6579,21 @@ mod tests {
             serde_json::json!({ "hook_event_name": "SubagentStop", "agent_id": "x" }),
         );
         rx.borrow_and_update();
-        assert!(reg.awaits_subagents_end("a"));
+        assert!(awaits_end(&reg));
         assert!(!rx.has_changed().unwrap());
         let before = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
-        assert!(reg.settle_subagent_wait("a"));
+        assert!(settle_wait(&reg));
         let done = row(&reg, "a").live.unwrap();
         assert_eq!(done.state, LiveState::Done);
         assert_eq!(done.phrase, "Done");
         assert!(done.since_ms >= before);
         assert!(rx.has_changed().unwrap());
         rx.borrow_and_update();
-        assert!(!reg.awaits_subagents_end("a"));
-        assert!(!reg.settle_subagent_wait("a"));
+        assert!(!awaits_end(&reg));
+        assert!(!settle_wait(&reg));
         assert_eq!(row(&reg, "a").live, Some(done));
         assert!(!rx.has_changed().unwrap());
 
@@ -6580,8 +6601,8 @@ mod tests {
         thinking.phrase = "Thinking".to_string();
         reg.update_live("a", |_| Some(thinking.clone()));
         rx.borrow_and_update();
-        assert!(!reg.awaits_subagents_end("a"));
-        assert!(!reg.settle_subagent_wait("a"));
+        assert!(!awaits_end(&reg));
+        assert!(!settle_wait(&reg));
         assert_eq!(row(&reg, "a").live, Some(thinking));
         assert!(!rx.has_changed().unwrap());
     }
@@ -6721,7 +6742,7 @@ mod tests {
             &reg,
             serde_json::json!({"hook_event_name": "SubagentStop", "agent_id": "x"}),
         );
-        assert!(reg.settle_subagent_wait("a"));
+        assert!(settle_wait(&reg));
         assert_eq!(row(&reg, "a").stuck, None);
         reg.update_live("a", |_| Some(live(LiveState::Working)));
         reg.check_stuck(11, 600_000);
@@ -7005,17 +7026,18 @@ mod tests {
         let old = from_process(generation_of(&reg, "a"));
         stop_with_running_subagent(&reg);
         fold_claude_event(&reg, subagent_stop.clone());
-        assert!(reg.awaits_subagents_end(old));
+        let replaced = reg.time_subagent_wait(old).expect("the old process waits");
         let (_, new) = reg.begin_restart("a", SessionMode::Plan).unwrap();
         let new = from_process(new);
         reg.update_live("a", |_| Some(working_on("Editing File")));
         stop_with_running_subagent(&reg);
         fold_claude_event(&reg, subagent_stop);
-        assert!(reg.awaits_subagents_end(new));
+        let timed = reg.time_subagent_wait(new).expect("the new process waits");
         let before = row(&reg, "a");
-        assert!(!reg.settle_subagent_wait(old));
+        assert!(!reg.settle_subagent_wait(old, timed));
+        assert!(!reg.settle_subagent_wait(new, replaced));
         assert_eq!(row(&reg, "a"), before, "the old process's wait timer");
-        assert!(reg.settle_subagent_wait(new));
+        assert!(reg.settle_subagent_wait(new, timed));
         assert_eq!(row(&reg, "a").live.unwrap().state, LiveState::Done);
     }
 
