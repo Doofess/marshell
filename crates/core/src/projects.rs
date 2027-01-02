@@ -497,6 +497,13 @@ pub fn entries(home: &Path, running: &dyn Fn() -> Vec<String>) -> Vec<Listed> {
         .collect()
 }
 
+/// The recent project at `root`, as its path was recorded, whether or not its folder can be reached: `entries` leaves
+/// out one on a drive that is gone as it does one that was deleted. Reads the projects file alone.
+pub(crate) fn recorded(home: &Path, root: &str) -> Option<String> {
+    let doc = store::read::<FileDoc>(&file(home)).ok().flatten()?;
+    doc.projects.into_iter().map(|p| p.path).find(|p| same_path(p, root))
+}
+
 /// Recent projects, newest first, as `entries` gives them with the distros that run now (`wsl::running_recent`).
 pub fn list(home: &Path) -> Vec<ProjectInfo> {
     entries(home, &crate::wsl::running_recent)

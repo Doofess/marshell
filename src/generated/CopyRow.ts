@@ -6,7 +6,7 @@ import type { CopyState } from "./CopyState";
  */
 export type CopyRow = { 
 /**
- * The CLI's id; absent only on a stopped distro's Waiting row.
+ * The CLI's id; absent only on a distro's Waiting row.
  */
 cli?: string, 
 /**
