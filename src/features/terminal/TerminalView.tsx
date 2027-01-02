@@ -2,7 +2,8 @@ import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { focusOnChange, focusOnUnblock } from "./terminalFocus";
+import { focusOnChange, focusOnShow, focusOnUnblock, type FocusRun } from "./terminalFocus";
+import { shellTerminalFocused } from "../sessions/shellPanelFocus";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { Platform } from "../../generated/Platform";
 import type { Resize } from "../../generated/Resize";
@@ -596,7 +597,11 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
 
   // Declared after the effect above so a new terminal exists by the time this runs. The terminal is made only once its font has
   // loaded, after the first render, so `fontReady` runs this again then: without it a new session's terminal never took focus.
+  const lastRunRef = useRef<FocusRun | null>(null);
   useEffect(() => {
+    const before = lastRunRef.current;
+    const run = { visible, asks: [autoFocus, endpoint, tabId, focusToken, fontReady] };
+    lastRunRef.current = run;
     if (!visible) return;
     // Shown again after being hidden: the window may have changed size meanwhile, and a hidden host measures as zero.
     // Shown in the middle of a layout motion, the host measures a size on its way somewhere: the hold's release fits instead.
@@ -605,7 +610,7 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
       // The fit sent the size if it changed the grid; a grid that already matched is sent here, once.
       sendFirstSize();
     }
-    if (focusOnChange({ selected: autoFocus, blocked: blockedNow() })) termRef.current?.focus();
+    if (focusOnShow(before, run, shellTerminalFocused(document)) && focusOnChange({ selected: autoFocus, blocked: blockedNow() })) termRef.current?.focus();
   }, [autoFocus, visible, endpoint, tabId, focusToken, fontReady]);
 
   // A block that lifts doesn't run the effect above: the overlay's cleanup has just put focus back on what opened it, and the
