@@ -32,7 +32,6 @@ export const LinuxPermission: StoryObj = { render: () => <ThemePair label="Linux
 const QUIET: Array<{ what: string; why: string; event: NotifyEvent }> = [
   { what: "A request while StackADE is the focused window", why: "You are already looking at it.", event: { ...perm, windowFocused: true } },
   { what: "A session that looks stuck", why: "It may only be thinking; the sidebar shows it, nothing interrupts you.", event: { kind: "stuck", name: "worker" } },
-  { what: "A subagent finished", why: "Too frequent to be worth a banner.", event: { kind: "subagent-done", name: "api-server" } },
   { what: "Done, after 20 seconds in the background", why: "Under 30 seconds you have probably seen it.", event: { kind: "done", name: "docs", backgroundMs: 20_000 } },
 ];
 export const QuietCases: StoryObj = {
