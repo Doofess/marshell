@@ -48,3 +48,20 @@ Finding 1 above is fixed.
 ### Notes
 
 1. **Between two tabs with an expanded panel, a row click leaves the keyboard on the row.** Seen A to C and C to A, with the shell focused before the click. The typed marker arrived nowhere, so nothing reached the shell. The same pick from B, which had no expanded panel, went into the panel. It fits the plan's "A keyboard that is somewhere drawn stays there" (slice on the expanded panel), so it is not filed as a finding. Whether `main` does the same was not checked.
+
+## Third check
+
+- Date: 2027-01-02, 21:55 to 22:20 local time.
+- Build: `fix-shell-focus-843` at 0dddf666, the same kind of scratch homes. Both hook consents were skipped. No harness was started.
+- Data: tabs A (`work\alpha`, a page at `http://127.0.0.1:8843/alpha`), B (`work\beta`) and C (`work\gamma`, Files open on `gamma-notes.txt`). The app was stopped, `"elevated": true` was set on C in the scratch `layout.json`, and `live-check.ps1 restart` started it again, which left all three "Ended last time". Nothing elevated was started and no UAC prompt was raised: Resume from another tab only shows an administrator tab's bar.
+- How it was driven: CDP clicks and keys. Where the keyboard was is `document.activeElement`; where markers arrived was read with `/v1/sessions/{id}/peek`. The narrow window (1000 px wide, Sidebar expanded, side pane covering) was set with `SetWindowPos` and `SWP_NOACTIVATE`. Under 960 px the sidebar folds to the rail and the Sidebar Shell is not drawn. The page's own CDP target answered on `[::1]:9333` (the app's is on `127.0.0.1:9333`) and was driven over a WebSocket from node.
+- What Esc in the page could not prove: a CDP Escape sent to the page's target did not reach the app (the WebView2 accelerator handler did not see it), and a CDP click in the page did not move native focus to it. The event that handler sends the app, `browser://key` with `Escape` and the page's own key, was emitted from the app's webview instead, with the keyboard read in the shell. So the app's side of Esc ran; a real Esc key in a page (the accelerator handler and `focus_app`) is left to the lead.
+
+| Check | Result |
+| --- | --- |
+| 1. Esc in a web page, narrow window, tab A | Pass for the app's side, real key left to the lead. Before: the Sidebar Shell's input. After: A's terminal, and the pane was hidden. `zzesc1` arrived in A and not in the shell. |
+| 2. The same on an "Ended last time" tab | Pass for the app's side, real key left to the lead. Before: the shell. After: A's "Resume" button, pane hidden. `zzesc2` reached neither the shell nor any tab, and A stayed ended. |
+| 3. Resume for a stopped administrator tab C from its row's menu ("Reopen as administrator"), A selected, keyboard in the shell before the menu | Pass. C was selected, the keyboard was on C's bar button, and its expanded Files was back beside the bar. `zzres3` was not in the shell, `gamma-notes.txt` kept its hash and the editor its text, and C stayed ended. |
+| 4. Files expanded, Ctrl+Shift+D from the shell, on running A and on ended B | Pass. The keyboard stayed in the shell and the marker went there. On ended B, marker and Enter went to the shell and B stayed ended. |
+| 4. Files expanded on A, B's row clicked from the shell | Pass. To B's terminal; `zzpick6` arrived in B alone. |
+| Console | Pass: no CSP violation and no uncaught error. The 404s are the check's own `peek` calls on ended tabs; one "form field element should have an id or name attribute" issue. |
