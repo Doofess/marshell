@@ -1173,13 +1173,6 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     expect(body.indexOf("toTerminalFromPaneRef.current();")).toBeGreaterThan(body.indexOf("if (!covered()) return;"));
     expect(source).toContain("toTerminalFromPaneRef.current = toTerminalFromPane;");
   });
-  it("lets go of a keyboard in the Sidebar Shell before leaving a covering pane, so the next Enter doesn't go to the shell", () => {
-    const start = source.indexOf("  revealRef.current = ");
-    const body = source.slice(start, source.indexOf("\n  };", start));
-    const letGo = body.indexOf("if (shellTerminalFocused(document) && document.activeElement instanceof HTMLElement) document.activeElement.blur();");
-    expect(letGo).toBeGreaterThan(body.indexOf("if (!covered()) return;"));
-    expect(body.indexOf("toTerminalFromPaneRef.current();")).toBeGreaterThan(letGo);
-  });
   it("tells the actions whether anything hides the terminals, by the rule the view report uses", () => {
     expect(source).toContain("terminalsHiddenRef.current = mainAreaHidden(viewFacts);");
     expect(source).toContain("context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current })");

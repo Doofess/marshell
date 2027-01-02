@@ -1278,11 +1278,13 @@ export function LiveApp() {
   // "back to the terminal" (`actions.focusTerminal`, after a launcher or a sheet closes): under an expanded panel that is the panel.
   // A terminal stays drawn, and takes the keyboard, until the layout's motion ends, so the window calls this again once the
   // terminals are hidden (`onTerminalsCovered`). `fromShell`: the keyboard leaves the Sidebar Shell for the panel too.
+  // Set while a reveal (`revealRef`) is under way: it ends on the tab's bar, and is about to put the panel back beside the terminal.
+  const revealing = useRef(false);
   const keyboardIntoExpanded = (fromShell = false): void => {
     const pane = viewRef.current.pane;
     const expanded = stackOf(pane, ownerRef.current.key).expanded;
-    // History takes the pane's place: there is no panel to go into.
-    if (expanded === null || !pane.open || mainViewRef.current !== "sessions") return;
+    // History takes the pane's place: there is no panel to go into. And in a reveal, `focusPane` would take the keyboard back from the bar.
+    if (revealing.current || expanded === null || !pane.open || mainViewRef.current !== "sessions") return;
     if (fromShell || keyboardLost(document.activeElement, document.body)) focusPane(expanded);
   };
   // A tab's terminal asked for (`focusToken`), or another tab selected, with the keyboard in the Sidebar Shell: under the tab's
@@ -1386,6 +1388,9 @@ export function LiveApp() {
   // Returns what it did: hid the pane, put the owner's expanded panel back beside the terminal, or only moved the keyboard. `say: false`
   // is for a caller with a line of its own to say with it (the cursor's receipt).
   const toTerminalFromPane = (say = true): "hide" | "restore" | "focus" => {
+    // Leaving the pane ends on the selected tab's terminal or bar, so a keyboard read in the Sidebar Shell is let go first. A hide
+    // would leave it there, and Esc in a browser page comes with it still read there: a page is its own webview (#843).
+    if (shellTerminalFocused(document) && document.activeElement instanceof HTMLElement) document.activeElement.blur();
     const covers = document.querySelector('[data-pane="cover"]') !== null;
     const expanded = document.querySelector("[data-expanded]") !== null;
     const outcome = leavePaneOutcome({ covers, expanded, alone, shellShown: shellShownRef.current });
@@ -1410,12 +1415,12 @@ export function LiveApp() {
   // Asked once the choice is drawn: the pane is the tab's own, and whether it covers is the window's to say (`data-pane`).
   toTerminalFromPaneRef.current = toTerminalFromPane;
   revealRef.current = (id: string) => {
+    revealing.current = true;
     pickRef.current(id);
     setTimeout(() => {
+      revealing.current = false;
       const covered = () => document.querySelector('[data-pane="cover"]') !== null;
       if (!covered()) return;
-      // Hiding the pane leaves a keyboard in the Sidebar Shell there, and the next Enter would go to the shell: it is let go first.
-      if (shellTerminalFocused(document) && document.activeElement instanceof HTMLElement) document.activeElement.blur();
       toTerminalFromPaneRef.current();
     }, 0);
   };
