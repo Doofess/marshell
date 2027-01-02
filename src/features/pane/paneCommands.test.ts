@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PaneView } from "../../generated/PaneView";
 import type { SessionInfo } from "../../generated/SessionInfo";
-import { besideAgainText, handsToSession, keyboardLost, releaseOutcome, closeAsk, closeNothingText, closeTabOutcome, commandPanel, firstWith, hideFocus, noTabsText, openedByText, panelButtonsFor, panelHiddenText, panelOrder, panelToggleOutcome, leavePaneOutcome, closedText, coverText, movedText, openCheck, openedText, pageOpenCheck, pageOpenedText, paneBody, paneHiddenText, paneTabFocus, receiptWithPaneHidden, paneTabOutcome, recentProjectOf, shouldPin, noTabText, paneToggleOutcome, PAGE_REFUSED, TAB_LIMIT, SHELL_TAB_LIMIT, tabLimitText } from "./paneCommands";
+import { SHELL_NO_PANE, besideAgainText, keyboardLost, releaseOutcome, closeAsk, closeNothingText, closeTabOutcome, commandPanel, firstWith, hideFocus, noTabsText, openedByText, panelButtonsFor, panelHiddenText, panelOrder, panelToggleOutcome, leavePaneOutcome, closedText, coverText, movedText, openCheck, openedText, pageOpenCheck, pageOpenedText, paneBody, paneHiddenText, paneTabFocus, receiptWithPaneHidden, paneTabOutcome, recentProjectOf, shouldPin, noTabText, paneToggleOutcome, PAGE_REFUSED, TAB_LIMIT, SHELL_TAB_LIMIT, tabLimitText } from "./paneCommands";
 import { paneReducer, recentFor } from "./paneState";
 import type { PanelId } from "./panels";
 import { landingPanel, unseenPanels } from "./paneCommands";
@@ -426,6 +426,12 @@ describe("besideAgainText", () => {
   });
 });
 
+describe("SHELL_NO_PANE", () => {
+  it("is the ticket's sentence", () => {
+    expect(SHELL_NO_PANE).toBe("The Sidebar Shell has no side pane. Move it to the list first.");
+  });
+});
+
 describe("tabLimitText", () => {
   it("names the shell panel for the shell's key", () => {
     expect(tabLimitText("shell")).toBe("The Sidebar Shell has 32 tabs. Close one to open another.");
@@ -456,17 +462,5 @@ describe("releaseOutcome", () => {
     // From inside the pane the key leaves it, as Esc does: the shell's panel is put back and its terminal takes the keyboard.
     expect(at({ expanded: true, shellOwner: true, inPane: true })).toBe("leave");
     expect(at({ row: true, expanded: true, shellOwner: true, inPane: true })).toBe("leave");
-  });
-});
-
-describe("handsToSession", () => {
-  const on = { shellOwner: true, expanded: true, hasSession: true };
-  it("hands the pane to the session when its terminal is asked for under the shell panel's expanded panel", () => {
-    expect(handsToSession(on)).toBe(true);
-  });
-  it("doesn't when the session owns the pane, nothing is expanded over the terminal, or there is no session", () => {
-    expect(handsToSession({ ...on, shellOwner: false })).toBe(false);
-    expect(handsToSession({ ...on, expanded: false })).toBe(false);
-    expect(handsToSession({ ...on, hasSession: false })).toBe(false);
   });
 });

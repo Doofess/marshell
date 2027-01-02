@@ -29,6 +29,15 @@ describe("TerminalView: focus on a new terminal", () => {
     expect(effect).not.toBeNull();
     expect(effect![1]!.split(",").map((d) => d.trim())).toContain("fontReady");
   });
+  it("tells a terminal only drawn again from one asked for, by every dependency but `visible` (#843)", () => {
+    const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
+    expect(src).toContain("const run = { visible, asks: [autoFocus, endpoint, tabId, focusToken, fontReady] };");
+    expect(src).toContain("}, [autoFocus, visible, endpoint, tabId, focusToken, fontReady]);");
+    expect(src).toContain("focusOnShow(before, run, shellTerminalFocused(document)) && focusOnChange(");
+    // A run while hidden is remembered too: it is what a later drawing is compared with.
+    expect(src.indexOf("lastRunRef.current = run;")).toBeGreaterThan(-1);
+    expect(src.indexOf("lastRunRef.current = run;")).toBeLessThan(src.indexOf("if (!visible) return;"));
+  });
 });
 
 describe("TerminalView: the replay gate", () => {

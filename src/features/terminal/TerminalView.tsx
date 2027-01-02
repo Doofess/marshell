@@ -2,7 +2,8 @@ import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { focusOnChange, focusOnUnblock } from "./terminalFocus";
+import { focusOnChange, focusOnShow, focusOnUnblock, type FocusRun } from "./terminalFocus";
+import { shellTerminalFocused } from "../sessions/shellPanelFocus";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { Platform } from "../../generated/Platform";
 import type { Resize } from "../../generated/Resize";
@@ -128,6 +129,8 @@ type Props = {
   onOtherProcess?: (generation: number) => void;
   /** Says through the window's announcer why a copy, or a right-click's paste, failed. */
   announce?: (text: string) => void;
+  /** False where file paths in the output aren't links. Default true. Read at each hover. */
+  pathLinks?: boolean;
 };
 
 const BUNDLED = { family: BUNDLED_FONT, size: 13 };
@@ -148,7 +151,7 @@ function loadFont(family: string, size: number, wtFamily?: string): Promise<void
 }
 
 /** One session's terminal. */
-export function TerminalView({ endpoint, tabId, generation, elevated = false, placeholder, onOutput, onSize, autoFocus = true, focusBlocked = false, focusToken = 0, visible = true, paused = false, onBlockedInput, promptJump, onPromptJump, theme = FOLLOW_APP, font = BUNDLED, onImagePaste, onExited, onOtherProcess, announce }: Props) {
+export function TerminalView({ endpoint, tabId, generation, elevated = false, placeholder, onOutput, onSize, autoFocus = true, focusBlocked = false, focusToken = 0, visible = true, paused = false, onBlockedInput, promptJump, onPromptJump, theme = FOLLOW_APP, font = BUNDLED, onImagePaste, onExited, onOtherProcess, announce, pathLinks = true }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const meter = useMemo(() => new LatencyMeter(), []);
   const [renderer, setRenderer] = useState<RendererKind>("dom");
@@ -236,6 +239,8 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
   const openInPane = useOpenInPane();
   const paneRef = useRef(openInPane);
   paneRef.current = openInPane;
+  const pathLinksRef = useRef(pathLinks);
+  pathLinksRef.current = pathLinks;
   // Where the window has browser tabs a web address opens one in the side pane; elsewhere (null) it opens the system browser.
   const openPage = useOpenPageInPane();
   const pageRef = useRef(openPage);
@@ -299,7 +304,7 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
     loadRenderer(term, endpoint.platform, setRenderer);
     // The providers are disposed with the terminal. The web address goes first, so xterm gives it a stretch both would claim.
     term.registerLinkProvider(linkClicks.provider(urlLinkProvider(term, endpoint.platform, openWeb, inPane)));
-    term.registerLinkProvider(linkClicks.provider(pathLinkProvider(term, tabId, endpoint.platform, (entry) => paneRef.current(entry))));
+    term.registerLinkProvider(linkClicks.provider(pathLinkProvider(term, tabId, endpoint.platform, (entry) => paneRef.current(entry), undefined, undefined, () => pathLinksRef.current)));
     const screen = el.querySelector<HTMLElement>(".xterm-screen");
     if (screen) linkClicks.attach(term, screen);
     // The right button is StackADE's, for the menu or its own paste: a program that reads the mouse would paste on it as well (rightButton.ts).
@@ -592,7 +597,11 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
 
   // Declared after the effect above so a new terminal exists by the time this runs. The terminal is made only once its font has
   // loaded, after the first render, so `fontReady` runs this again then: without it a new session's terminal never took focus.
+  const lastRunRef = useRef<FocusRun | null>(null);
   useEffect(() => {
+    const before = lastRunRef.current;
+    const run = { visible, asks: [autoFocus, endpoint, tabId, focusToken, fontReady] };
+    lastRunRef.current = run;
     if (!visible) return;
     // Shown again after being hidden: the window may have changed size meanwhile, and a hidden host measures as zero.
     // Shown in the middle of a layout motion, the host measures a size on its way somewhere: the hold's release fits instead.
@@ -601,7 +610,7 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
       // The fit sent the size if it changed the grid; a grid that already matched is sent here, once.
       sendFirstSize();
     }
-    if (focusOnChange({ selected: autoFocus, blocked: blockedNow() })) termRef.current?.focus();
+    if (focusOnShow(before, run, shellTerminalFocused(document)) && focusOnChange({ selected: autoFocus, blocked: blockedNow() })) termRef.current?.focus();
   }, [autoFocus, visible, endpoint, tabId, focusToken, fontReady]);
 
   // A block that lifts doesn't run the effect above: the overlay's cleanup has just put focus back on what opened it, and the

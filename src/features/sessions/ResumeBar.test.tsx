@@ -118,6 +118,53 @@ describe("the Resume button takes the keyboard", () => {
   });
 });
 
+// The bar mounted by React with the keyboard it is given, and then another: as when the window hides an expanded panel.
+describe("a Resume bar that is drawn again (#843)", () => {
+  let doc: any;
+  beforeAll(() => void (doc = installFakeDom()));
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+  const find = (node: any, attribute: string): any =>
+    node.getAttribute?.(attribute) === "t1" ? node : node.childNodes.map((child: any) => find(child, attribute)).find(Boolean);
+  const shellInput = () =>
+    Object.assign(doc.createElement("textarea"), { classList: { contains: (c: string) => c === "xterm-helper-textarea" }, closest: (s: string) => (s === ".shell-panel" ? {} : null) });
+  const hidden = { selected: true, blocked: false, visible: false, token: 0 };
+  const drawn = { ...hidden, visible: true };
+
+  /** How often Resume was focused by the change from `first` to `next`, with the keys on `keys`. */
+  async function focused(first: typeof hidden, next: typeof hidden, keys: () => unknown) {
+    const { createRoot } = await import("react-dom/client");
+    const container = doc.createElement("div");
+    const root = createRoot(container);
+    const draw = async (keyboard: typeof hidden) => {
+      root.render(<ResumeBar row={row()} answer={answer(harness)} keyboard={keyboard} onResume={() => {}} onCheckAgain={() => {}} />);
+      await settle();
+    };
+    doc.activeElement = doc.body;
+    await draw(first);
+    const focus = vi.spyOn(find(container, "data-resume"), "focus");
+    doc.activeElement = keys();
+    await draw(next);
+    const times = focus.mock.calls.length;
+    root.unmount();
+    doc.activeElement = doc.body;
+    return times;
+  }
+
+  it("leaves the keyboard in the Sidebar Shell, so an Enter meant for the shell resumes nothing", async () => {
+    expect(await focused(hidden, drawn, shellInput)).toBe(0);
+  });
+
+  it("takes the keys where they are on nothing", async () => {
+    expect(await focused(hidden, drawn, () => doc.body)).toBe(1);
+  });
+
+  it("takes them from the Sidebar Shell when its tab is picked, and when asked for", async () => {
+    expect(await focused({ ...hidden, selected: false }, drawn, shellInput)).toBe(1);
+    expect(await focused(drawn, { ...drawn, token: 1 }, shellInput)).toBe(1);
+  });
+});
+
 // The bar mounted by React, so that its effect on the answer runs: where the keys are is the document's `activeElement`.
 describe("an answer that takes Check again away", () => {
   let doc: any;
