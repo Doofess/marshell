@@ -17,9 +17,10 @@ import { isSaveKey } from "../editor/TextTab";
 import type { EditorPrefs } from "../editor/editorPrefs";
 import type { StartDir } from "../pane/place";
 import { CopiesReview } from "./CopiesReview";
+import type { OpenDoc } from "./DocList";
 import { InstructionsPage } from "./InstructionsPage";
 import { copyFixOf, toSave } from "./instructionsModel";
-import { conflictLine, draftToSave, fieldOf, findDoc, goneLine, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, undoRefusedAnnouncement } from "./instructionsState";
+import { conflictLine, deletedDoc, draftToSave, fieldOf, findDoc, goneLine, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, undoRefusedAnnouncement } from "./instructionsState";
 import "./instructionsSheet.css";
 import "./LiveInstructions.css";
 
@@ -173,11 +174,11 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
   };
 
   // A preview of copies: shown in the sheet, which Reload re-reads with the same request.
-  const show = async (title: string, plan: () => Promise<ConfigPreview>) => {
+  const show = async (title: string, plan: () => Promise<ConfigPreview>, deletes?: OpenDoc) => {
     try {
       const preview = await plan();
       replan.current = plan;
-      dispatch({ type: "reviewShown", title, preview });
+      dispatch({ type: "reviewShown", title, preview, deletes });
     } catch (e) {
       announce(`Couldn't prepare the change: ${message(e)}`);
     }
@@ -187,7 +188,7 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
   };
   const remove = () => {
     const { open, project } = latest.current;
-    if (endpoint && open !== null) void show(sheetTitle({ kind: "delete", name: open.name }), () => previewDelete(endpoint, project === null ? { scope: open.scope, name: open.name } : { scope: open.scope, project, name: open.name }));
+    if (endpoint && open !== null) void show(sheetTitle({ kind: "delete", name: open.name }), () => previewDelete(endpoint, project === null ? { scope: open.scope, name: open.name } : { scope: open.scope, project, name: open.name }), open);
   };
   const copyFix = (row: CopyRow, takeCopy: boolean) => {
     const { view, open, project } = latest.current;
@@ -196,18 +197,19 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
   };
   const reloadSheet = async () => {
     const plan = replan.current;
-    const title = latest.current.review?.title;
-    if (plan === null || title === undefined) return;
-    await show(title, plan);
+    const sheet = latest.current.review;
+    if (plan === null || sheet === null) return;
+    await show(sheet.title, plan, sheet.deletes);
   };
   const apply = async () => {
     const r = latest.current.review;
     if (!endpoint || r === null || r.busy) return;
+    const deleted = deletedDoc(latest.current);
     dispatch({ type: "reviewBusy" });
     try {
       const out = await applyPreview(endpoint, r.preview);
       if (out.ok) {
-        dispatch({ type: "applied", snapshot: out.result.snapshot_id });
+        dispatch({ type: "applied", snapshot: out.result.snapshot_id, deleted });
         announce("Copies updated.");
         await refresh();
       } else if (out.conflict) dispatch({ type: "reviewConflict" });

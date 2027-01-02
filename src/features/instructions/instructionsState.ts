@@ -13,8 +13,8 @@ import { type Draft, draftOf, isDirty, newDraft } from "./instructionsModel";
 /** What the person asked for while the draft had unsaved edits; it waits for the answer. */
 export type Next = { kind: "open"; scope: DocScope; name: string } | { kind: "new"; scope: DocScope; found: string[] } | { kind: "project"; path: string } | { kind: "close" };
 
-/** The sheet before copies change; `kind` tells Review from a delete or one copy's fix. */
-export type Review = { title: string; preview: ConfigPreview; busy: boolean; conflict: boolean };
+/** The sheet before copies change; `deletes` is the doc a Delete… sheet removes, and is left out of any other. */
+export type Review = { title: string; preview: ConfigPreview; busy: boolean; conflict: boolean; deletes?: OpenDoc };
 
 export type State = {
   project: string | null;
@@ -57,11 +57,12 @@ export type Action =
   | { type: "saveRefused"; message: string; docRev: number }
   | { type: "saveConflict"; docRev: number }
   | { type: "reloaded"; view: LibraryView; project: string | null; at: number; docRev: number }
-  | { type: "reviewShown"; title: string; preview: ConfigPreview }
+  | { type: "reviewShown"; title: string; preview: ConfigPreview; deletes?: OpenDoc }
   | { type: "reviewBusy" }
   | { type: "reviewConflict" }
   | { type: "reviewCancelled" }
-  | { type: "applied"; snapshot: string }
+  /** `deleted` is `deletedDoc` when Apply was pressed, the very object: opening or saving a doc makes a new one. */
+  | { type: "applied"; snapshot: string; deleted: OpenDoc | null }
   | { type: "undone" };
 
 /** The first project is the one `folder` picks (`pickProject`), when it is a known project; the picker changes it. */
@@ -116,6 +117,12 @@ export function draftToSave(s: State, fresh?: LibraryView): Draft | null {
   if (isGone(now)) return { ...s.draft, oldName: null, hash: null };
   return fresh === undefined ? s.draft : { ...s.draft, hash: findDoc(fresh, s.open)?.hash ?? s.draft.hash };
 }
+
+/** The open doc the sheet on screen deletes, for `applied`; null for any other sheet, or when another doc is open by now. */
+export const deletedDoc = (s: State): OpenDoc | null => {
+  const d = s.review?.deletes;
+  return d !== undefined && s.open !== null && s.open.scope === d.scope && s.open.name.toLowerCase() === d.name.toLowerCase() ? s.open : null;
+};
 
 /** Whether Save has anything to send: a new draft always (the core says what it lacks), an open doc only once edited. */
 export const saveNeeded = (s: State): boolean => s.open === null || isDirtyNow(s);
@@ -205,15 +212,18 @@ function step(s: State, a: Action): State {
       return { ...s, view: a.view, at: a.at, draft: d === null ? s.draft : draftOf(d), conflict: null, errors: {} };
     }
     case "reviewShown":
-      return { ...s, review: { title: a.title, preview: a.preview, busy: false, conflict: false } };
+      return { ...s, review: { title: a.title, preview: a.preview, busy: false, conflict: false, deletes: a.deletes } };
     case "reviewBusy":
       return s.review === null ? s : { ...s, review: { ...s.review, busy: true } };
     case "reviewConflict":
       return s.review === null ? s : { ...s, review: { ...s.review, busy: false, conflict: true } };
     case "reviewCancelled":
       return { ...s, review: null };
-    case "applied":
-      return { ...s, review: null, status: { text: "Copies updated.", snapshot: a.snapshot } };
+    case "applied": {
+      const next = { ...s, review: null, status: { text: "Copies updated.", snapshot: a.snapshot } };
+      // The person deleted this doc, so it closes with its unsaved edits: only a file that goes without them keeps its doc open.
+      return a.deleted !== null && s.open === a.deleted ? { ...next, ...clear, docRev: s.docRev + 1, open: null, draft: null } : next;
+    }
     case "undone":
       return { ...s, status: { text: "Put back." } };
   }

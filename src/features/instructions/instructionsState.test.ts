@@ -4,7 +4,7 @@ import type { LibraryDoc } from "../../generated/LibraryDoc";
 import type { LibraryView } from "../../generated/LibraryView";
 import type { ProjectInfo } from "../../generated/ProjectInfo";
 import { draftOf } from "./instructionsModel";
-import { type Action, conflictLine, draftToSave, fieldOf, goneLine, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, type State, undoRefusedAnnouncement } from "./instructionsState";
+import { type Action, conflictLine, deletedDoc, draftToSave, fieldOf, goneLine, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, type State, undoRefusedAnnouncement } from "./instructionsState";
 
 const doc = (name: string, body = "text\n"): LibraryDoc => ({ name, scope: "user", path: `~/${name}.md`, description: "d", clis: ["claude"], globs: [], enabled: true, body, hash: "h1" });
 const view = (...docs: LibraryDoc[]): LibraryView => ({ user_docs: docs.map((d) => ({ doc: d, rows: [] })), project_docs: [], user_orphans: [], project_orphans: [], out_of_date: 0, changed_outside: 0, found: ["claude"] });
@@ -106,7 +106,7 @@ describe("the Instructions page's reducer", () => {
     const preview = { changeset_id: "c", files: [] } as unknown as ConfigPreview;
     let s = instructionsReducer(opened(), { type: "reviewShown", title: "Review", preview });
     expect(s.review?.preview).toBe(preview);
-    s = instructionsReducer(s, { type: "applied", snapshot: "snap1" });
+    s = instructionsReducer(s, { type: "applied", snapshot: "snap1", deleted: null });
     expect(s.review).toBeNull();
     expect(s.status).toEqual({ text: "Copies updated.", snapshot: "snap1" });
     s = instructionsReducer(s, { type: "undone" });
@@ -171,6 +171,59 @@ describe("an open doc whose file is gone from a fresh view", () => {
     const s = without(opened());
     expect(s.open).toBeNull();
     expect(s.draft).toBeNull();
+  });
+});
+
+// #845: only a file that goes without the person keeps its doc open; the one they delete here closes.
+describe("the person's own Delete…", () => {
+  const app = "C:/dev/app";
+  const preview = { changeset_id: "c", files: [] } as unknown as ConfigPreview;
+  /** The delete's sheet for `name`, with Apply pressed. */
+  const applying = (s: State, name = "Api"): State => instructionsReducer(instructionsReducer(s, { type: "reviewShown", title: `Delete ${name} and its copies`, preview, deletes: { scope: "user", name } }), { type: "reviewBusy" });
+  const refreshed = (s: State, ...docs: LibraryDoc[]): State => instructionsReducer(s, { type: "viewLoaded", view: view(...docs), project: app, at: 2 });
+
+  it("closes the doc once applied, with its unsaved edits", () => {
+    const s = applying(dirty(opened()));
+    const r = refreshed(instructionsReducer(s, { type: "applied", snapshot: "snap1", deleted: deletedDoc(s) }), doc("Web"));
+    expect(r.open).toBeNull();
+    expect(r.draft).toBeNull();
+    expect(goneLine(r)).toBeNull();
+    expect(r.status).toEqual({ text: "Copies updated.", snapshot: "snap1" });
+  });
+  it("keeps the draft when it is refused or fails", () => {
+    const s = applying(dirty(opened()));
+    for (const type of ["reviewConflict", "reviewCancelled"] as const) {
+      const r = refreshed(instructionsReducer(s, { type }), doc("Api"), doc("Web"));
+      expect(r.open?.name).toBe("Api");
+      expect(r.draft?.body).toBe("changed\n");
+    }
+  });
+  it("leaves a doc opened while it was being applied", () => {
+    const s = applying(dirty(opened()));
+    const web = typed(instructionsReducer(instructionsReducer(instructionsReducer(s, { type: "reviewCancelled" }), { type: "open", scope: "user", name: "Web" }), { type: "discard" }), "typed in Web\n");
+    const r = refreshed(instructionsReducer(web, { type: "applied", snapshot: "snap1", deleted: deletedDoc(s) }), doc("Web"));
+    expect(r.open?.name).toBe("Web");
+    expect(r.draft?.body).toBe("typed in Web\n");
+  });
+  it("leaves a doc opened before its sheet came up", () => {
+    const web = dirty(instructionsReducer(opened(), { type: "open", scope: "user", name: "Web" }));
+    const s = applying(web, "Api");
+    const r = refreshed(instructionsReducer(s, { type: "applied", snapshot: "snap1", deleted: deletedDoc(s) }), doc("Web"));
+    expect(r.open?.name).toBe("Web");
+    expect(r.draft?.body).toBe("changed\n");
+  });
+  it("is undone as before: the doc is listed again, and isn't opened", () => {
+    const s = applying(dirty(opened()));
+    const gone = refreshed(instructionsReducer(s, { type: "applied", snapshot: "snap1", deleted: deletedDoc(s) }), doc("Web"));
+    const back = refreshed(instructionsReducer(gone, { type: "undone" }), doc("Api"), doc("Web"));
+    expect(back.view?.user_docs.map((d) => d.doc.name)).toEqual(["Api", "Web"]);
+    expect(back.open).toBeNull();
+    expect(back.status).toEqual({ text: "Put back." });
+  });
+  it("is no part of a Review: a file gone while one is applied keeps its doc open", () => {
+    const s = instructionsReducer(dirty(opened()), { type: "reviewShown", title: "Update the copies", preview });
+    const r = refreshed(instructionsReducer(s, { type: "applied", snapshot: "snap1", deleted: deletedDoc(s) }), doc("Web"));
+    expect(r.draft?.body).toBe("changed\n");
   });
 });
 
