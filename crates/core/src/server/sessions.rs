@@ -1803,7 +1803,7 @@ impl Resume {
 
     /// The conversation a start of `agent` picks up by its id, as the registry holds it (`begin_resume_starting`). Only
     /// a supported harness's is known by its id (`resume_session`).
-    fn conversation<'a>(&'a self, agent: Option<&'a str>) -> Option<(&'a str, &'a str)> {
+    pub(super) fn conversation<'a>(&'a self, agent: Option<&'a str>) -> Option<(&'a str, &'a str)> {
         match self {
             Resume::Session(id) => agent.map(|agent| (agent, id.as_str())),
             Resume::Last | Resume::Fresh => None,
@@ -2042,6 +2042,10 @@ pub(super) async fn resume_as(
     let plan = super::resume_plan::plan_blocking(st, &info, Ask::Distro)
         .await
         .map_err(Refusal::reason)?;
+    // Held until this start is over, as History's Resume holds it: the row holds the conversation from `begin_resume` on,
+    // and a start that failed holds nothing.
+    let conversation = plan.resume().conversation(plan.agent());
+    let _conversation = super::outside::claim_named(st, conversation).map_err(Refusal::reason)?;
     // An administrator agent comes back in Manual; Bypass is only chosen on the restart bar (decision 2).
     let mode = plan.agent().and_then(|agent| {
         launch_mode(
@@ -2077,19 +2081,24 @@ pub(super) async fn resume_as(
             return Err(Refusal::reason(reason));
         }
     }
+    // Right before the start: a conversation that runs in another tab is never started a second time (#662).
+    if let Some(reason) = super::outside::runs_elsewhere(st, conversation, Some(&tab)) {
+        return Err(Refusal::reason(reason));
+    }
     // Whether the new process runs what the tab was launched as: a launched harness that had returned to its shell
     // starts its shell, a shell row from the start.
     let launched = plan.agent().is_some() && plan.agent() == info.agent.as_deref();
     // The check and the change to Running happen under one lock: of two resumes at once, one wins.
-    let (saved, previous, generation) = match st.0.registry.begin_resume_starting(
-        &tab,
-        launched || info.agent.is_none(),
-        plan.resume().conversation(plan.agent()),
-    ) {
-        Ok(started) => started,
-        Err(ResumeRefusal::NotFound) => return Err(Refusal::not_found()),
-        Err(ResumeRefusal::AlreadyRunning) => return Err(Refusal::reason("It is already running.")),
-    };
+    let (saved, previous, generation) =
+        match st
+            .0
+            .registry
+            .begin_resume_starting(&tab, launched || info.agent.is_none(), conversation)
+        {
+            Ok(started) => started,
+            Err(ResumeRefusal::NotFound) => return Err(Refusal::not_found()),
+            Err(ResumeRefusal::AlreadyRunning) => return Err(Refusal::reason("It is already running.")),
+        };
     let saved_mode = saved.mode;
     if saved_mode != mode {
         st.0.registry.set_mode(&tab, mode);
@@ -2221,6 +2230,9 @@ pub(super) async fn restart_as(
     let session = resume_session_blocking(st, Ask::Distro, &tab, info.agent.as_deref())
         .await
         .map_err(Refusal::reason)?;
+    // Held until this start is over, as in `resume_as`.
+    let conversation = session.conversation(info.agent.as_deref());
+    let _conversation = super::outside::claim_named(st, conversation).map_err(Refusal::reason)?;
     // The mode bar's Restart keeps the mode it asks for, Bypass after its own confirmation (slice 6j2).
     let mode = restart_mode(&info, req.mode);
     check_before_command_prompt(st, Some(&info.profile_id), info.agent.as_deref())
@@ -2247,11 +2259,15 @@ pub(super) async fn restart_as(
     if let Some(reason) = super::outside::restarts_elsewhere(st, &info).await {
         return Err(Refusal::reason(reason));
     }
+    // As in `resume_as`. This tab's own run of it ends below, so it stops nothing.
+    if let Some(reason) = super::outside::runs_elsewhere(st, conversation, Some(&tab)) {
+        return Err(Refusal::reason(reason));
+    }
     // From here the restart goes ahead. The row takes the new mode and a new generation first, so the
     // old process's exit (which the kill below causes) no longer touches it.
     let (saved, previous_mode, generation) =
         st.0.registry
-            .begin_restart_starting(&tab, mode, session.conversation(info.agent.as_deref()))
+            .begin_restart_starting(&tab, mode, conversation)
             .map_err(|_| Refusal::not_found())?;
     // No lock is held here: `remove_session` drops the map lock before it returns, and `kill` only
     // signals the process tree and returns.

@@ -762,6 +762,12 @@ fn record(env: &Env, tab: &str, agent: &str, id: &str, at_ms: u64) {
 /// A second run of the app on `env`'s home, whose last run left the tab "t1", launched as `agent` (None: a shell), with
 /// the harness `harness` running in it. Its programs wait on their input.
 fn next_run(env: Env, agent: Option<&str>, harness: &str) -> Env {
+    let (home, work) = last_run(env, agent, harness);
+    env_with(home, work, waiter())
+}
+
+/// The folders of `env`, whose run of the app is over, as `next_run` says: what it left is there for another run.
+fn last_run(env: Env, agent: Option<&str>, harness: &str) -> (tempfile::TempDir, tempfile::TempDir) {
     let Env { home, work, .. } = env;
     let tab = stackade_protocol::api::SavedTab {
         tab_id: "t1".into(),
@@ -783,7 +789,7 @@ fn next_run(env: Env, agent: Option<&str>, harness: &str) -> Env {
         ..Default::default()
     };
     stackade_core::layout::save(home.path(), &layout).unwrap();
-    env_with(home, work, waiter())
+    (home, work)
 }
 
 /// stackade-reviewer's Important 1 on `38b6ee53` (#647): a shell tab of the last run whose harness was typed by hand
@@ -928,41 +934,48 @@ fn held_look_up(_: char) -> bool {
     false
 }
 
+/// Held by a test that holds the look-ups: the two statics above are one for all tests.
+static HOLDS_LOOK_UPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A run of the app on `home` and `work` whose look-ups wait at `held_look_up`. Its programs wait on their input.
+fn held_env(home: tempfile::TempDir, work: tempfile::TempDir) -> Env {
+    common::tie_children_to_test();
+    let state = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec!["http://tauri.localhost".into()],
+        home.path().to_path_buf(),
+        vec![waiter()],
+    )
+    .with_agent_check(|_| true)
+    .with_codex_version(None)
+    .with_drive_is_remote(held_look_up);
+    Env {
+        app: router(state.clone()),
+        state,
+        home,
+        work,
+    }
+}
+
+/// Waits until `count` look-ups wait at `held_look_up`.
+async fn looking(count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while LOOK_UPS.load(std::sync::atomic::Ordering::SeqCst) < count {
+        assert!(Instant::now() < deadline, "no look-up number {count}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// stackade-reviewer's Important 2 on `38b6ee53` (#647): of two Resumes of one conversation at once, one starts it. The
 /// second finds it held though the first is still looking its transcript up. A conversation that starts running in a
 /// tab meanwhile stops the Resume too, and one that doesn't start is let go.
 #[tokio::test]
 async fn two_resumes_of_one_conversation_at_once_start_one_harness() {
     use std::sync::atomic::Ordering::SeqCst;
-    let held_env = || {
-        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        common::tie_children_to_test();
-        let state = AppState::new(
-            TOKEN.into(),
-            PORT,
-            vec!["http://tauri.localhost".into()],
-            home.path().to_path_buf(),
-            vec![waiter()],
-        )
-        .with_agent_check(|_| true)
-        .with_codex_version(None)
-        .with_drive_is_remote(held_look_up);
-        Env {
-            app: router(state.clone()),
-            state,
-            home,
-            work,
-        }
-    };
-    let looking = async |count: usize| {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while LOOK_UPS.load(SeqCst) < count {
-            assert!(Instant::now() < deadline, "no look-up number {count}");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
+    let _held = HOLDS_LOOK_UPS.lock().await;
     for agent in ["claude", "codex"] {
-        let env = held_env();
+        let env = held_env(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         record(&env, "t1", agent, ID, 1000);
         let uri = format!("/v1/history/{agent}/{ID}/resume");
         let press = || {
@@ -1023,6 +1036,191 @@ async fn two_resumes_of_one_conversation_at_once_start_one_harness() {
         let (status, text) = press().await.unwrap();
         assert_eq!(status, StatusCode::OK, "{agent}: {text}");
         stop_tab(&env, &tab_of(&text));
+    }
+}
+
+/// What a click of a tab says of a conversation that runs in the tab `row`.
+fn runs_in(env: &Env, row: &Value) -> String {
+    let project = env.work.path().file_name().unwrap().to_string_lossy().into_owned();
+    let name = row["name"].as_str().unwrap();
+    format!("This conversation is already running in the tab \"{project} · {name}\".")
+}
+
+/// #662: a conversation resumed from History runs in its new tab, whose harness hasn't reported. The tab that ran it last
+/// takes it as its latest all the same, and its Resume and Restart start no second harness on it: they name the tab it
+/// runs in, and so does the Resume bar. Once it is free they start it, and a Restart of the tab that runs it goes on.
+#[tokio::test]
+async fn a_tabs_resume_and_restart_start_no_conversation_that_runs_in_another_tab() {
+    for (agent, start) in [
+        ("claude", "resume"),
+        ("claude", "restart"),
+        ("codex", "resume"),
+        ("codex", "restart"),
+    ] {
+        let case = format!("{agent}, {start}");
+        let env = env();
+        record(&env, "t1", agent, ID, 1000);
+        let env = next_run(env, Some(agent), agent);
+        let click = async |start: &str| {
+            let uri = format!("/v1/sessions/t1/{start}");
+            call(&env.app, req("POST", &uri, Some(resume_body()))).await
+        };
+        let uri = format!("/v1/history/{agent}/{ID}/resume");
+        let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        assert_eq!(status, StatusCode::OK, "{case}: {text}");
+        let tab = tab_of(&text);
+
+        let named = runs_in(&env, &tab_row(&env.app, &tab).await);
+        let (bar_status, bar) = get_json(&env.app, "/v1/sessions/t1/resume-plan").await;
+        let (status, text) = click(start).await;
+        let live = env.state.live_session_count();
+        stop_tab(&env, &tab);
+        stop_tab(&env, "t1");
+        assert_eq!(status, StatusCode::CONFLICT, "{case}: {text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["reason"],
+            named.as_str(),
+            "{case}"
+        );
+        assert_eq!(live, 1, "{case}");
+        assert_eq!(bar_status, StatusCode::CONFLICT, "{case}: {bar}");
+        assert_eq!(bar["reason"], named.as_str(), "{case}");
+
+        runs_none(&env, &tab).await;
+        let (bar_status, bar) = get_json(&env.app, "/v1/sessions/t1/resume-plan").await;
+        assert_eq!(bar_status, StatusCode::OK, "{case}: {bar}");
+        for start in [start, "restart"] {
+            let (status, text) = click(start).await;
+            assert_eq!(status, StatusCode::OK, "{case}, then {start}: {text}");
+            let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+            assert_eq!(
+                told,
+                json!([{"agent": agent, "session_id": ID, "tab_id": "t1"}]),
+                "{case}, then {start}"
+            );
+        }
+        stop_tab(&env, "t1");
+    }
+}
+
+/// #662: a tab's Resume or Restart and History's Resume of one conversation at the same moment, whichever was pressed
+/// first: one harness starts, and nothing is left held.
+#[tokio::test]
+async fn a_tabs_start_and_historys_resume_at_once_start_one_harness() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let _held = HOLDS_LOOK_UPS.lock().await;
+    for agent in ["claude", "codex"] {
+        for start in ["resume", "restart"] {
+            for tab_first in [true, false] {
+                let case = format!("{agent}, {start}, tab first: {tab_first}");
+                let env = env();
+                record(&env, "t1", agent, ID, 1000);
+                let (home, work) = last_run(env, Some(agent), agent);
+                let env = held_env(home, work);
+                let from_tab = format!("/v1/sessions/t1/{start}");
+                let from_history = format!("/v1/history/{agent}/{ID}/resume");
+                let press = |uri: &str| {
+                    let (app, uri) = (env.app.clone(), uri.to_string());
+                    tokio::spawn(async move { call(&app, req("POST", &uri, Some(resume_body()))).await })
+                };
+                let (first, second) = match tab_first {
+                    true => (&from_tab, &from_history),
+                    false => (&from_history, &from_tab),
+                };
+
+                LOOK_UPS.store(0, SeqCst);
+                LOOK_UPS_HELD.store(true, SeqCst);
+                let first = press(first);
+                looking(1).await;
+                let second = press(second);
+                looking(2).await;
+                LOOK_UPS_HELD.store(false, SeqCst);
+                let answers = [first.await.unwrap(), second.await.unwrap()];
+                let live = env.state.live_session_count();
+                let mut started = Vec::new();
+                for (status, text) in &answers {
+                    if *status == StatusCode::OK {
+                        started.push(tab_of(text));
+                        stop_tab(&env, &tab_of(text));
+                    }
+                }
+                assert_eq!(started.len(), 1, "{case}: {answers:?}");
+                assert_eq!(live, 1, "{case}");
+                let refused = answers.iter().find(|(status, _)| *status != StatusCode::OK).unwrap();
+                assert_eq!(refused.0, StatusCode::CONFLICT, "{case}: {}", refused.1);
+
+                runs_none(&env, &started[0]).await;
+                let (status, text) = press(&from_history).await.unwrap();
+                assert_eq!(status, StatusCode::OK, "{case}: {text}");
+                stop_tab(&env, &tab_of(&text));
+            }
+        }
+    }
+}
+
+/// #662: a conversation whose harness runs in the Sidebar Shell (one in WSL stays there) runs, though the shell is no tab:
+/// History starts no second harness on it and keeps its copy, and says where it runs. Its end, or the shell's prompt,
+/// frees it. The window is told of no tab that runs it.
+#[tokio::test]
+async fn a_conversation_that_runs_in_the_sidebar_shell_is_refused() {
+    const THERE: &str = "This conversation is already running in the Sidebar Shell.";
+    let away = stackade_protocol::api::UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+        selected_tab: None,
+    };
+    for agent in ["claude", "codex"] {
+        for left_by in ["its end", "the prompt"] {
+            let case = format!("{agent}, left by {left_by}");
+            let env = env_with(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), waiter());
+            let name = match agent {
+                "codex" => format!("rollout-2026-12-25T10-00-00-{ID}.jsonl"),
+                _ => format!("{ID}.jsonl"),
+            };
+            let transcript = env.work.path().join(name);
+            record(&env, "t0", agent, ID, 1000);
+            let body = json!({ "cwd": env.work.path().to_string_lossy(), "cols": 80, "rows": 24 });
+            let (status, text) = call(&env.app, req("POST", "/v1/shell-panel", Some(body))).await;
+            assert_eq!(status, StatusCode::OK, "{case}: {text}");
+            let panel = tab_of(&text);
+            hook(&env, &panel, agent, "SessionStart", ID, &transcript).await;
+
+            let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+            assert_eq!(told, Value::Null, "{case}");
+            let copy = format!("/v1/history/{agent}/{ID}");
+            let resume = format!("{copy}/resume");
+            for uri in [&resume, &format!("{copy}/open-outside")] {
+                let (status, text) = call(&env.app, req("POST", uri, Some(resume_body()))).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{case}, {uri}: {text}");
+                assert_eq!(
+                    serde_json::from_str::<Value>(&text).unwrap()["reason"],
+                    THERE,
+                    "{case}, {uri}"
+                );
+            }
+            let (status, text) = call(&env.app, req("DELETE", &copy, None)).await;
+            assert_eq!(
+                (status, text.as_str()),
+                (
+                    StatusCode::CONFLICT,
+                    "This conversation is running in the Sidebar Shell. End it there first, then delete StackADE's copy."
+                ),
+                "{case}"
+            );
+
+            match left_by {
+                "its end" => hook(&env, &panel, agent, "SessionEnd", ID, &transcript).await,
+                _ => env
+                    .state
+                    .registry()
+                    .mark(panel.as_str(), stackade_core::pty::Mark::Finished(Some(0)), &away),
+            }
+            let (status, text) = call(&env.app, req("POST", &resume, Some(resume_body()))).await;
+            stop_tab(&env, &panel);
+            assert_eq!(status, StatusCode::OK, "{case}: {text}");
+            stop_tab(&env, &tab_of(&text));
+        }
     }
 }
 
@@ -1369,8 +1567,9 @@ async fn delete_removes_only_stackades_copy() {
 #[tokio::test]
 async fn delete_refuses_a_running_conversation() {
     let env = env();
-    seed(&env, ID);
+    // The tab is there before its harness reports, as it always is: a conversation runs in a tab that was told of it.
     reserve_tab(&env, "t1", Some("claude"));
+    seed(&env, ID);
     let uri = format!("/v1/history/claude/{ID}");
     let (status, text) = call(&env.app, req("DELETE", &uri, None)).await;
     assert_eq!(
@@ -1387,6 +1586,54 @@ async fn delete_refuses_a_running_conversation() {
         call(&env.app, req("DELETE", &uri, None)).await.0,
         StatusCode::NO_CONTENT
     );
+}
+
+/// #659 (in #662): Delete follows the list Resume does. A conversation whose harness left its shell is deleted though the
+/// tab runs on, and one that runs is kept though its tab ran another since.
+#[tokio::test]
+async fn delete_goes_by_whether_the_conversation_runs_not_its_tab() {
+    let away = stackade_protocol::api::UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+        selected_tab: None,
+    };
+    for agent in ["claude", "codex"] {
+        let env = env();
+        let mark = |mark| env.state.registry().mark("t9", mark, &away);
+        let start = async |agent: &str, id: &str| {
+            let name = match agent {
+                "codex" => format!("rollout-2026-12-25T10-00-00-{id}.jsonl"),
+                _ => format!("{id}.jsonl"),
+            };
+            let transcript = env.work.path().join(name);
+            std::fs::write(&transcript, BASIC).unwrap();
+            hook(&env, "t9", agent, "SessionStart", id, &transcript).await;
+        };
+        let delete = async || {
+            let uri = format!("/v1/history/{agent}/{ID}");
+            let (status, text) = call(&env.app, req("DELETE", &uri, None)).await;
+            // Not the refusal of a copy in progress.
+            assert!(
+                status != StatusCode::CONFLICT || text.contains("running in a terminal"),
+                "{text}"
+            );
+            status
+        };
+        reserve_tab(&env, "t9", None);
+        mark(stackade_core::pty::Mark::Executed);
+        start(agent, ID).await;
+        assert_eq!(delete().await, StatusCode::CONFLICT, "{agent}: it runs");
+        // Its own Bash tool runs another harness below it, whose conversation is the tab's latest now.
+        let other = if agent == "claude" { "codex" } else { "claude" };
+        start(other, CODEX_ID).await;
+        assert_eq!(delete().await, StatusCode::CONFLICT, "{agent}: it runs on");
+
+        mark(stackade_core::pty::Mark::Finished(Some(0)));
+        let row = env.state.registry().row("t9").unwrap();
+        assert_eq!(row.state, stackade_protocol::api::SessionState::Running);
+        assert_eq!(delete().await, StatusCode::NO_CONTENT, "{agent}: back at the prompt");
+    }
 }
 
 #[tokio::test]

@@ -804,6 +804,11 @@ async fn plan_of(
         return Err(Refusal::reason(reason));
     }
     let plan = plan_blocking(&st, &info, ask).await.map_err(Refusal::reason)?;
+    // The click refuses it too (`sessions::resume_as`): the bar says where the conversation runs before it (#662).
+    let conversation = plan.resume().conversation(plan.agent());
+    if let Some(reason) = super::outside::runs_elsewhere(&st, conversation, Some(tab)) {
+        return Err(Refusal::reason(reason));
+    }
     let run = resolve_plan(&st, &info, &plan).await.map_err(Refusal::from)?;
     Ok(shown(&info, &plan, &run))
 }

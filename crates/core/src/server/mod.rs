@@ -313,8 +313,8 @@ struct Inner {
     /// Lets a write into a person's file start until this core's shutdown has waited for the writes, and counts it and a draft's.
     writes: door::Door,
     /// Tabs a Resume or a Restart is starting a process for. One start per tab at a time, so two
-    /// cannot both put a process in `sessions` and leave the first running unseen. And the conversations History's
-    /// Resume is starting (`claim_conversation`), so two cannot start two harnesses on one.
+    /// cannot both put a process in `sessions` and leave the first running unseen. And the conversations that are being
+    /// started, in a tab or a console (`claim_conversation`), so two cannot start two harnesses on one.
     starting: Mutex<HashSet<String>>,
     /// The sidebar's shell, while there is one. It is in `sessions` but has no registry row.
     shell_panel: Mutex<Option<shell_panel::PanelShell>>,
@@ -1517,8 +1517,9 @@ impl AppState {
             tab: tab.to_string(),
         })
     }
-    /// Claims the conversation `id` of `agent` for one Resume from History, as `claim_start` claims a tab: it starts in a
-    /// new tab, whose id says nothing of it. A tab's id holds no colon, so the two never meet.
+    /// Claims the conversation `id` of `agent` for one start of it, as `claim_start` claims a tab: History's Resume starts
+    /// it in a new tab, whose id says nothing of it, and a tab's own start or a console may start it too
+    /// (`outside::claim_start_of`). A tab's id holds no colon, so the two never meet.
     pub(super) fn claim_conversation(&self, agent: &str, id: &str) -> Option<StartClaim> {
         self.claim_start(&format!("conversation:{agent}:{id}"))
     }

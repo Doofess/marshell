@@ -14,7 +14,7 @@ mod turns;
 mod unannounced;
 mod unreadable;
 
-pub(crate) use conversations::KEPT as CONVERSATIONS_KEPT;
+pub(crate) use conversations::{KEPT as CONVERSATIONS_KEPT, RunsIn};
 pub use joined::ReportedWaits;
 pub(crate) use program_status::now_ms;
 pub use question::Typed;

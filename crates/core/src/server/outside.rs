@@ -2,19 +2,20 @@
 //! command and the console are built only from what the core holds: the tab, its history row and its profile. No
 //! request carries a command line, and an id reaches one only after `sidecar_allowed` (`resume_session`, `look_up`).
 
-use super::AppState;
 use super::files::{after_two_separators, wsl_distro};
-use super::history::{Found, folder_refusal, gone, look_up, starting_agent, wsl_profile_of};
+use super::history::{Found, already_running, folder_refusal, gone, look_up, starting_agent, wsl_profile_of};
 use super::place::is_launch_dir;
 use super::sessions::{
     Ask, CUSTOM_PROFILE, Resume, cannot_resume, check_agent_installed, check_before_command_prompt, find_program,
     profile_removed, recognised, resolve_with, resume_args_of, resume_session, resume_session_blocking, start_folder,
 };
+use super::{AppState, StartClaim};
 use crate::agents::presets;
 use crate::outside::{AT_A_PROMPT, ConversationKey, console_env, copy_line, lookup_path, needs_a_prompt};
 use crate::profiles::detect::{
     Program, agent_command, build_line, in_shell, session_base_env, start_line, tab_pathext, tab_program,
 };
+use crate::registry::RunsIn;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -59,6 +60,38 @@ pub(super) fn console_key(agent: Option<&str>, resume: &Resume, folder: &str) ->
 /// this before it starts anything.
 pub(super) fn in_console(st: &AppState, agent: Option<&str>, resume: &Resume, folder: &str) -> bool {
     console_key(agent, resume, folder).is_some_and(|key| st.0.consoles.is_open(&key))
+}
+
+/// Takes the conversation `id` of `agent` for one start of it until the answer is dropped: History's Resume, a tab's Resume
+/// or Restart, or a console (#662). Each then asks whether it runs (`Registry::runs_in`) and whether a console holds it,
+/// and lets it go only once its own start shows there, so of two starts at once one goes on. Err is the refusal while
+/// another start has it.
+pub(super) fn claim_start_of(st: &AppState, agent: &str, id: &str) -> Result<StartClaim, &'static str> {
+    st.claim_conversation(agent, id).ok_or_else(|| {
+        // A console that is starting holds its key already.
+        match st.0.consoles.is_open(&ConversationKey::by_id(agent, id)) {
+            true => OPEN_IN_TERMINAL,
+            false => "It is already starting.",
+        }
+    })
+}
+
+/// `claim_start_of` the conversation a start picks up by its id; None for a start that names none.
+pub(super) fn claim_named(
+    st: &AppState,
+    conversation: Option<(&str, &str)>,
+) -> Result<Option<StartClaim>, &'static str> {
+    conversation
+        .map(|(agent, id)| claim_start_of(st, agent, id))
+        .transpose()
+}
+
+/// Why `conversation`, the one a start picks up by its id, can't start: it runs in another tab than `tab` (None: than any)
+/// or in the Sidebar Shell (#662).
+pub(super) fn runs_elsewhere(st: &AppState, conversation: Option<(&str, &str)>, tab: Option<&str>) -> Option<String> {
+    let (agent, id) = conversation?;
+    let there = st.registry().runs_in(agent, id, tab)?;
+    Some(already_running(&there))
 }
 
 /// What the command or the console is built from, taken from the core's own record.
@@ -338,7 +371,8 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
     let meta = match found {
         Found::Usable(meta, _) => *meta,
         Found::Gone => return Err(Box::new(cannot_resume(gone(agent)))),
-        Found::RunningInATab => return Err(Box::new(cannot_resume(END_FIRST))),
+        Found::Running(RunsIn::Tab(_)) => return Err(Box::new(cannot_resume(END_FIRST))),
+        Found::Running(there) => return Err(Box::new(cannot_resume(already_running(&there)))),
         Found::Refused(sentence) => return Err(Box::new(cannot_resume(sentence))),
     };
     let profile_id = history_profile(st, &meta, purpose).map_err(|reason| Box::new(cannot_resume(reason)))?;
@@ -1059,6 +1093,16 @@ async fn open(st: &AppState, plan: Plan) -> Response {
     if let Some(reason) = opens_elsewhere(st, plan.profile_id.as_deref(), &folder, plan.guessed, plan.whose).await {
         return cannot_resume(reason);
     }
+    // Held to the end, when the console holds the conversation: a Resume of it meanwhile, in a tab or from History, is
+    // refused, and one that has it refuses this. Then whether it runs is asked again, as of now.
+    let conversation = plan.resume.conversation(Some(&plan.held_as));
+    let _conversation = match claim_named(st, conversation) {
+        Ok(claim) => claim,
+        Err(reason) => return cannot_resume(reason),
+    };
+    if let Some(reason) = runs_elsewhere(st, conversation, None) {
+        return cannot_resume(reason);
+    }
     // Taken before anything starts and held until the console is in the map, so a second open of the conversation
     // is refused while this one is starting. No lock is held across the spawn.
     let reservation = match console_key(Some(&plan.held_as), &plan.resume, &folder) {
@@ -1227,6 +1271,173 @@ mod tests {
         assert_eq!(sh.argv, ["bash", "-c", stays.as_str()]);
         // The profile's own variables are all it has: no preset's, and no `bin` folder in a PATH.
         assert_eq!(ps.env, [("EDITOR".to_string(), "vim".to_string())]);
+    }
+
+    // ---- A conversation that runs in another tab, or is starting (#662) ----
+
+    const HELD_ID: &str = "00000000-0000-4000-8000-000000000662";
+
+    /// A state whose stopped tab `t1`, launched as `harness` in `work`, holds that harness's conversation `HELD_ID`. Its
+    /// shell is no program on this PC, so a Resume or Restart of it fails as it starts, and a console only says it opened.
+    fn holds_a_conversation(home: &std::path::Path, work: &std::path::Path, harness: &str) -> AppState {
+        use stackade_protocol::api::{LayoutDoc, SavedTab};
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "tab".into(),
+            agent: Some(harness.into()),
+            profile_id: "ps".into(),
+            cwd: work.to_string_lossy().into_owned(),
+            current_dir: None,
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: Some(Some(harness.into())),
+            named: None,
+            terminal_background: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home, &layout).unwrap();
+        let shell = profile("ps", ShellFamily::PowerShell, &["stackade-no-such-shell-662.exe"]);
+        let st = AppState::new("t".into(), 1, Vec::new(), home.to_path_buf(), vec![shell])
+            .with_agent_check(|_| true)
+            .with_agent_path(|command| Some(PathBuf::from(command)))
+            .with_codex_version(None)
+            .with_console(|_, _, _, _| Ok(Box::new(|| false)));
+        let file = match harness {
+            "codex" => format!("rollout-2026-12-25T10-00-00-{HELD_ID}.jsonl"),
+            "antigravity" => {
+                format!("antigravity-cli/brain/{HELD_ID}/.system_generated/logs/transcript_full.jsonl")
+            }
+            _ => format!("{HELD_ID}.jsonl"),
+        };
+        let transcript = work.join(file);
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let body = match harness {
+            "antigravity" => serde_json::json!({
+                "hook_event_name": "PreInvocation", "conversationId": HELD_ID,
+                "transcriptPath": transcript.to_string_lossy(), "workspacePaths": [],
+            }),
+            _ => serde_json::json!({
+                "hook_event_name": "SessionStart", "session_id": HELD_ID,
+                "transcript_path": transcript.to_string_lossy(), "cwd": work.to_string_lossy(),
+            }),
+        };
+        st.history().note_event(harness, "t1", &body, 1, None);
+        let held = st.history().latest_for_tab_of("t1", harness).unwrap();
+        assert_eq!(held.session_id, HELD_ID);
+        st
+    }
+
+    /// The ways to start the stopped tab `t1`'s conversation from the tab.
+    const STARTS: [&str; 3] = ["Resume", "Restart", "Open in system terminal"];
+
+    /// What `start`, one of `STARTS`, of the stopped tab `t1` answers: why it started nothing, or none where it did.
+    async fn start_of(st: &AppState, start: &str) -> Option<String> {
+        use super::super::sessions;
+        let failed = match start {
+            "Resume" => {
+                let req = sessions::ResumeRequest {
+                    cols: 80,
+                    rows: 24,
+                    shown: None,
+                    terminal_background: None,
+                };
+                sessions::resume_as(st, "t1".into(), req, false).await.err()
+            }
+            "Restart" => {
+                let req = stackade_protocol::api::RestartRequest {
+                    mode: None,
+                    cols: 80,
+                    rows: 24,
+                    terminal_background: None,
+                };
+                sessions::restart_as(st, "t1".into(), req, false).await.err()
+            }
+            _ => {
+                let (status, reason) = refusal_of(tab_open_outside(State(st.clone()), Path("t1".into())).await).await;
+                return (status != StatusCode::NO_CONTENT).then_some(reason);
+            }
+        };
+        failed.map(|refusal| refusal.into_text())
+    }
+
+    /// #662: the conversation of a stopped tab runs in another one: no click of the stopped tab starts it, and each names
+    /// the tab it runs in, as the Resume bar does. It is free once that tab stops. Every supported harness alike.
+    #[tokio::test]
+    async fn no_click_of_a_tab_starts_a_conversation_that_runs_in_another_tab() {
+        use crate::registry::{HarnessReport, Relaunch, Start};
+        const THERE: &str = "This conversation is already running in the tab \"billing · Night work\".";
+        for harness in ["claude", "codex", "antigravity"] {
+            let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let st = holds_a_conversation(home.path(), work.path(), harness);
+            let billing = work.path().join("billing");
+            std::fs::create_dir(&billing).unwrap();
+            let relaunch = Relaunch {
+                elevated: false,
+                profile_id: "ps".into(),
+                agent: Some(harness.into()),
+                cwd: billing.to_string_lossy().into_owned(),
+                mode: None,
+                name: "Night work".into(),
+                preset: None,
+            };
+            st.registry().reserve("t2", relaunch);
+            st.registry().rename("t2", "Night work");
+            let report = HarnessReport::Started {
+                agent: harness,
+                session_id: Some(HELD_ID),
+                dir: None,
+                start: Start::Resumed,
+            };
+            st.registry().report_harness("t2", report);
+
+            let bar = || super::super::resume_plan::resume_plan(State(st.clone()), Path("t1".into()));
+            assert_eq!(refusal_of(bar().await).await.1, THERE, "{harness}: the bar");
+            for start in STARTS {
+                assert_eq!(start_of(&st, start).await.as_deref(), Some(THERE), "{harness}: {start}");
+            }
+            assert_eq!(
+                st.registry().row("t1").unwrap().state,
+                stackade_protocol::api::SessionState::Ended
+            );
+
+            st.registry()
+                .set_state("t2", stackade_protocol::api::SessionState::Ended);
+            assert_eq!(bar().await.status(), StatusCode::OK, "{harness}: the bar, free");
+            let opened = start_of(&st, "Open in system terminal").await;
+            assert_eq!(opened, None, "{harness}");
+        }
+    }
+
+    /// #662: while one start of a conversation is on its way (History's Resume in a new tab here), no click of its old tab
+    /// starts it. A start that failed lets it go, and so does a console once it is open.
+    #[tokio::test]
+    async fn no_click_of_a_tab_starts_a_conversation_that_is_starting() {
+        for harness in ["claude", "codex", "antigravity"] {
+            for start in STARTS {
+                let case = format!("{harness}: {start}");
+                let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+                let st = holds_a_conversation(home.path(), work.path(), harness);
+                let claim = st.claim_conversation(harness, HELD_ID).expect("nothing starts it");
+                let refused = start_of(&st, start).await;
+                assert_eq!(refused.as_deref(), Some("It is already starting."), "{case}");
+                let row = st.registry().row("t1").unwrap();
+                assert_eq!(row.state, stackade_protocol::api::SessionState::Ended, "{case}");
+                drop(claim);
+
+                let answer = start_of(&st, start).await;
+                let fails = start != "Open in system terminal";
+                assert_eq!(answer.is_some(), fails, "{case}: {answer:?}");
+                assert_ne!(answer.as_deref(), Some("It is already starting."), "{case}");
+                assert!(st.claim_conversation(harness, HELD_ID).is_some(), "{case}: let go");
+                assert!(st.registry().snapshot().conversations.is_empty(), "{case}");
+            }
+        }
     }
 
     /// What `open` answers for a Claude tab of a WSL profile that runs `command`, whose directory is `cwd` (empty: the

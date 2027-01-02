@@ -1,13 +1,14 @@
 //! Which conversations still run in a tab (#647): History refuses to resume one of them and offers "Go to terminal"
-//! instead. The one answer of both the core (`Registry::runs_conversation`) and the window
-//! (`SessionsSnapshot::conversations`). It is not `SessionInfo::running`, which says whether the tab takes the person's
-//! text.
+//! instead, and another tab's Resume and Restart refuse it (#662). The one answer of both the core (`Registry::runs_in`)
+//! and the window (`SessionsSnapshot::conversations`), but for the shell panel's shell, which only the core counts: it is
+//! no tab the window could go to. It is not `SessionInfo::running`, which says whether the tab takes the person's text.
 //!
 //! A conversation runs from its harness's report until StackADE learns that the harness left: the launch line's end
 //! mark, the session's own end, the shell's next prompt, or the watcher reading the harness gone. Where StackADE can't
 //! tell, it counts as running: a second harness on one conversation is worse than a Resume that waits.
 
 use super::{Behind, Entry, HarnessReport, Registry, Reporter, Start, Started, State};
+use crate::notify::copy::Who;
 use crate::pty::Mark;
 use stackade_protocol::api::{CommandState, LiveState, SessionState, TabConversation};
 
@@ -30,6 +31,24 @@ pub(super) struct Held {
     /// that ran in front of the shell panel's shell as it became a tab (`conversations_carried`): the watcher hasn't
     /// read its harness there either.
     started: bool,
+}
+
+/// Where a conversation runs (`Registry::runs_in`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RunsIn {
+    /// The tab with this label, as the tray shows it.
+    Tab(String),
+    ShellPanel,
+}
+
+/// "This conversation is already running in {}."
+impl std::fmt::Display for RunsIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tab(label) => write!(f, "the tab \"{label}\""),
+            Self::ShellPanel => f.write_str("the Sidebar Shell"),
+        }
+    }
 }
 
 /// What runs in front of the tab's shell, as far as its conversations go.
@@ -407,14 +426,22 @@ impl State {
 }
 
 impl Registry {
-    /// Whether conversation `id` of `agent` still runs in a tab, as far as StackADE can tell: a Resume of it would start
-    /// a second harness on it.
-    pub(crate) fn runs_conversation(&self, agent: &str, id: &str) -> bool {
+    /// Where conversation `id` of `agent` still runs, as far as StackADE can tell: a start of it would start a second
+    /// harness on it. `but`: the tab that asks for its own Restart, whose own run of it is none that counts. The shell
+    /// panel's shell counts by the rule a tab's does, though the window is told of none there (`State::conversations`):
+    /// a harness in it usually makes it a tab within seconds, but one in WSL stays there (#662).
+    pub(crate) fn runs_in(&self, agent: &str, id: &str, but: Option<&str>) -> Option<RunsIn> {
         let state = self.state.lock().unwrap();
-        state
-            .conversations()
-            .iter()
-            .any(|c| c.agent == agent && c.session_id == id)
+        let runs = |entry: &&Entry| {
+            let running = entry.running_conversations();
+            running.iter().any(|c| c.agent == agent && c.session_id == id)
+        };
+        let others = state.open.iter().filter(|e| but != Some(e.info.tab_id.as_str()));
+        if let Some(entry) = { others }.find(runs) {
+            let rows: Vec<_> = state.open.iter().map(|e| e.info.clone()).collect();
+            return Some(RunsIn::Tab(Who::among(&entry.info, &rows).label()));
+        }
+        state.panel.as_ref().filter(runs).map(|_| RunsIn::ShellPanel)
     }
 
     /// History's Resume started the open tab `tab_id` on conversation `id` of `agent`: it runs there, as one the tab's own
@@ -460,6 +487,7 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use super::RunsIn;
 
     const SUPPORTED: [&str; 3] = ["claude", "codex", "antigravity"];
 
@@ -542,7 +570,7 @@ mod tests {
         let now = reg.snapshot().conversations;
         assert_eq!(reg.subscribe().borrow().conversations, now, "not broadcast");
         for c in &now {
-            assert!(reg.runs_conversation(&c.agent, &c.session_id), "{c:?}");
+            assert!(reg.runs_in(&c.agent, &c.session_id, None).is_some(), "{c:?}");
         }
         now.into_iter()
             .map(|c| format!("{} {}", c.agent, c.session_id))
@@ -928,6 +956,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// #662: one in the shell panel's shell runs there, though no tab does and the window is told of none, until its end,
+    /// the prompt or the shell's exit. Where a tab runs it too, the tab is named.
+    #[test]
+    fn a_conversation_in_the_shell_panel_runs_there() {
+        type Leaves = fn(&Registry, &str);
+        let ways: [(&str, Leaves); 3] = [
+            ("its end", |reg, agent| ends(reg, agent, "s1")),
+            ("the prompt", |reg, _| mark(reg, Mark::PromptStart)),
+            ("the exit", |reg, _| reg.mark_exited("a", 7, 0)),
+        ];
+        for agent in SUPPORTED {
+            for (way, leaves) in ways {
+                let reg = Registry::new();
+                reg.open_panel("a", relaunch(None), "C:/work".into(), 7, || None);
+                assert_eq!(reg.runs_in(agent, "s1", None), None);
+                starts(&reg, agent, "s1");
+                assert_eq!(running(&reg), NONE, "the panel is no tab");
+                assert_eq!(reg.runs_in(agent, "s1", None), Some(RunsIn::ShellPanel), "{agent}");
+                assert_eq!(reg.runs_in(agent, "s2", None), None);
+                leaves(&reg, agent);
+                assert_eq!(reg.runs_in(agent, "s1", None), None, "{agent}, {way}");
+            }
+        }
+    }
+
+    /// #662: a tab's own run of a conversation is none that stops its Restart; another tab's is, by its label.
+    #[test]
+    fn a_conversation_runs_in_another_tab_than_the_one_that_asks() {
+        let (reg, _) = tab(Some("claude"));
+        starts(&reg, "claude", "s1");
+        assert_eq!(reg.runs_in("claude", "s1", Some("a")), None);
+        let there = Some(RunsIn::Tab("work · A".into()));
+        assert_eq!(reg.runs_in("claude", "s1", Some("b")), there);
+        assert_eq!(reg.runs_in("claude", "s1", None), there);
+        assert_eq!(reg.runs_in("codex", "s1", None), None);
     }
 
     /// One that ran in front of the shell panel's shell is free at the next prompt, also where its reports after the

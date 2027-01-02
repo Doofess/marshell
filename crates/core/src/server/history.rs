@@ -11,6 +11,7 @@ use crate::history::marks::normalize_name;
 use crate::history::recorder::{DeleteRefusal, History};
 use crate::history::{SessionMeta, archive, parse_for, sidecar_allowed_in, valid_session_id};
 use crate::profiles::detect::ResumeTarget;
+use crate::registry::RunsIn;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
@@ -26,7 +27,21 @@ use std::sync::Arc;
 const AGENTS: [&str; 2] = ["claude", "codex"];
 
 /// Resume's refusal when a live tab already holds the conversation.
-pub(super) const RUNNING_IN_A_TAB: &str = "This conversation is already running in a terminal. Use Go to terminal.";
+const RUNNING_IN_A_TAB: &str = "This conversation is already running in a terminal. Use Go to terminal.";
+
+/// The refusal of every start of a conversation that runs in `there`, but for History's Resume of one in a tab, which
+/// points at the button beside it (`RUNNING_IN_A_TAB`).
+pub(super) fn already_running(there: &RunsIn) -> String {
+    format!("This conversation is already running in {there}.")
+}
+
+/// History's Resume's refusal of a conversation that runs in `there`.
+fn not_resumed(there: &RunsIn) -> String {
+    match there {
+        RunsIn::Tab(_) => RUNNING_IN_A_TAB.into(),
+        RunsIn::ShellPanel => already_running(there),
+    }
+}
 
 /// Fork starts from a Claude Code conversation only.
 const FORK_CLAUDE_ONLY: &str = "Fork works only for Claude Code conversations.";
@@ -341,7 +356,8 @@ pub(super) enum Found {
     Usable(Box<SessionMeta>, Option<String>),
     /// Claude's transcript file is gone.
     Gone,
-    RunningInATab,
+    /// It still runs, and where.
+    Running(RunsIn),
     /// StackADE won't open the transcript, and the sentence says why: a link on its way the file guard refuses, a file
     /// on a network location, or a WSL distro that didn't answer a click in time (the owner's rulings 1 and 43 on
     /// #437, #440). The tab's Resume refuses with the same sentences. Or the caller's own reason (`look_up`'s `refuse`).
@@ -356,8 +372,8 @@ fn fork_name(name: &str) -> Option<String> {
 }
 
 /// Finds the conversation a Resume, a Fork, a copied command or an outside terminal starts from: its sidecar, the
-/// preset it ran with and the name its tab opens under. `refuse_running` answers `RunningInATab` when it still runs in
-/// a tab, as far as StackADE can tell (`Registry::runs_conversation`). `Gone` is a transcript that fails the id and
+/// preset it ran with and the name its tab opens under. `refuse_running` answers `Running` when it still runs in a tab
+/// or the Sidebar Shell, as far as StackADE can tell (`Registry::runs_in`). `Gone` is a transcript that fails the id and
 /// path check or is no longer a file, and `Refused` one StackADE won't open, with why.
 /// `ask` says whether a WSL distro may be asked about the transcript's path,
 /// as for the tab's Resume (`sessions::follow_transcript`): a click asks it, and what only shows a command asks only a
@@ -386,8 +402,9 @@ pub(super) async fn look_up(
         meta.distro = stored.and_then(|stored| stored.distro);
         // The answer the window shows "Go to terminal" by (`SessionsSnapshot::conversations`), not `SessionInfo::running`:
         // a tab whose harness left its shell runs on without the conversation (#647).
-        if refuse_running && asker.registry().runs_conversation(&meta.agent, &meta.session_id) {
-            return Ok(Found::RunningInATab);
+        let running = || asker.registry().runs_in(&meta.agent, &meta.session_id, None);
+        if let Some(there) = refuse_running.then(running).flatten() {
+            return Ok(Found::Running(there));
         }
         // The row lives in the StackADE home: its path is checked again before a file call.
         if !sidecar_allowed_in(&agent, &meta.transcript_path, &meta.session_id, meta.distro.as_deref()) {
@@ -619,13 +636,14 @@ async fn open_in_new_tab(
         return Err(Box::new(cannot_resume(FORK_CLAUDE_ONLY)));
     }
     // Held from before the look-up, which can wait on a distro that is starting, until the new tab holds the
-    // conversation: of two Resumes at once, one starts it. Every way out lets it go. A fork takes none: it starts a new
-    // conversation, so two of them, or one beside a Resume, never run one twice.
+    // conversation: of two starts at once (a tab's own and "Open in system terminal" take it too, #662), one starts it.
+    // Every way out lets it go. A fork takes none: it starts a new conversation, so two of them, or one beside a Resume,
+    // never run one twice.
     let _claim = if fork {
         None
     } else {
-        let claim = st.claim_conversation(&agent, &session_id);
-        Some(claim.ok_or_else(|| Box::new(cannot_resume("It is already starting.")))?)
+        let claim = super::outside::claim_start_of(&st, &agent, &session_id);
+        Some(claim.map_err(|reason| Box::new(cannot_resume(reason)))?)
     };
     let agent_name = agent.clone();
     let so = if fork {
@@ -643,7 +661,7 @@ async fn open_in_new_tab(
     let (meta, tab_name) = match meta {
         Found::Usable(meta, name) => (*meta, name),
         Found::Gone => return Err(Box::new(cannot_resume(gone(&agent_name)))),
-        Found::RunningInATab => return Err(Box::new(cannot_resume(RUNNING_IN_A_TAB))),
+        Found::Running(there) => return Err(Box::new(cannot_resume(not_resumed(&there)))),
         Found::Refused(sentence) => return Err(Box::new(cannot_resume(sentence))),
     };
     // A console StackADE opened for it still runs: a Resume would be a second CLI on one conversation. A fork
@@ -722,9 +740,10 @@ async fn open_in_new_tab(
     if let Some(reason) = super::outside::starts_elsewhere(&st, profile_id.as_deref(), &start, false, whose, so).await {
         return Err(Box::new(cannot_resume(reason)));
     }
-    // Again too: a tab may have started the conversation since the look-up (its own Resume, or the harness by hand).
-    if !fork && st.registry().runs_conversation(&agent_name, &meta.session_id) {
-        return Err(Box::new(cannot_resume(RUNNING_IN_A_TAB)));
+    // Again too: a harness started by hand may run the conversation since the look-up.
+    let running = || st.registry().runs_in(&agent_name, &meta.session_id, None);
+    if let Some(there) = (!fork).then(running).flatten() {
+        return Err(Box::new(cannot_resume(not_resumed(&there))));
     }
     let mut created = start_session(
         &st,
