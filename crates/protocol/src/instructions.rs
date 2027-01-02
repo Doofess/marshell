@@ -68,7 +68,7 @@ pub enum CopyState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct CopyRow {
-    /// The CLI's id; absent only on a stopped distro's Waiting row.
+    /// The CLI's id; absent only on a distro's Waiting row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cli: Option<String>,
@@ -114,6 +114,11 @@ pub struct LibraryView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub project_note: Option<String>,
+    /// Why the person's own docs can't be read: their folder is there and couldn't be listed. `user_docs` and
+    /// `user_orphans` are then empty, which says nothing about the docs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_note: Option<String>,
     pub user_docs: Vec<DocView>,
     pub project_docs: Vec<DocView>,
     pub user_orphans: Vec<CopyRow>,

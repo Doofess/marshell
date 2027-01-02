@@ -291,7 +291,7 @@ export function PdfView({ path, bytes: fileBytes, hash, readOnly, name, onDirty,
   // The note editor, one per loaded document, over the pages in the body.
   const [notes, setNotes] = useState<NotesEditor | null>(null);
   // The comment popup's request, when a note is being commented on. Each request gets its own popup (the id is its key), so a
-  // newer one unmounts the open one, which cancels it.
+  // newer one unmounts the open one, which keeps what was typed in it.
   const [comment, setComment] = useState<{ request: CommentRequest; id: number } | null>(null);
   const commentId = useRef(0);
   useEffect(() => {
@@ -394,7 +394,7 @@ export function PdfView({ path, bytes: fileBytes, hash, readOnly, name, onDirty,
   );
 
   const popup = comment && (
-    <CommentPopup key={comment.id} request={comment.request} onClose={() => setComment((c) => (c?.id === comment.id ? null : c))} />
+    <CommentPopup key={comment.id} request={comment.request} keep={notesNow.comment} onClose={() => setComment((c) => (c?.id === comment.id ? null : c))} />
   );
 
   // pdf.js takes keys only while the keyboard is in the tab and the window has focus; a focus move is read a tick later.

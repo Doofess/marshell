@@ -5,7 +5,7 @@ use super::index::{Index, Opened};
 use super::marks::{self, Marks};
 use super::{SessionMeta, archive, sidecar_allowed_in, transcript_allowed};
 use crate::lock::Mutex;
-use crate::registry::Registry;
+use crate::registry::{Registry, RunsIn};
 use serde_json::Value;
 use stackade_protocol::api::SessionState;
 use stackade_protocol::history::{ConversationMarks, HistoryEntry, HistoryPatch, HistoryQuery, SearchHit};
@@ -82,8 +82,8 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
 }
 
 #[derive(Debug)]
-pub enum DeleteRefusal {
-    RunningInATab,
+pub(crate) enum DeleteRefusal {
+    Running(RunsIn),
     Copying,
     Failed(anyhow::Error),
 }
@@ -97,8 +97,11 @@ impl From<anyhow::Error> for DeleteRefusal {
 impl std::fmt::Display for DeleteRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::RunningInATab => f.write_str(
+            Self::Running(RunsIn::Tab(_)) => f.write_str(
                 "This conversation is running in a terminal. Close the terminal first, then delete StackADE's copy.",
+            ),
+            Self::Running(RunsIn::ShellPanel) => f.write_str(
+                "This conversation is running in the Sidebar Shell. End it there first, then delete StackADE's copy.",
             ),
             Self::Copying => f.write_str("StackADE is saving this conversation right now. Try again in a moment."),
             Self::Failed(err) => write!(f, "{err:#}"),
@@ -604,7 +607,8 @@ impl History {
         Ok(true)
     }
 
-    /// Same rule as Resume: a Running tab whose newest conversation is this one.
+    /// Whether a new name of the conversation is its tab's too: a Running tab whose newest conversation is this one. Not
+    /// whether it runs (`Registry::runs_in`).
     fn running_in_tab(&self, index: &Index, meta: &SessionMeta) -> anyhow::Result<bool> {
         let running = self.registry.as_ref().is_some_and(|registry| {
             registry
@@ -676,7 +680,7 @@ impl History {
         }
     }
 
-    pub fn delete_copy(&self, agent: &str, session_id: &str) -> Result<(), DeleteRefusal> {
+    pub(crate) fn delete_copy(&self, agent: &str, session_id: &str) -> Result<(), DeleteRefusal> {
         let _marks = self.marks.lock().unwrap();
         if self.copying.lock().unwrap().contains_key(session_id) {
             return Err(DeleteRefusal::Copying);
@@ -685,10 +689,10 @@ impl History {
         let index = guard
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("History is off for this run."))?;
-        if let Some(meta) = index.get(agent, session_id)?
-            && self.running_in_tab(index, &meta)?
-        {
-            return Err(DeleteRefusal::RunningInATab);
+        // The list Resume goes by, not the tab: a harness that left its shell leaves its conversation (#659).
+        let registry = self.registry.as_ref();
+        if let Some(there) = registry.and_then(|registry| registry.runs_in(agent, session_id, None)) {
+            return Err(DeleteRefusal::Running(there));
         }
         // Before anything is removed, so a delete that can't be remembered doesn't happen: the importer would
         // copy an unchanged source file back.
@@ -1255,9 +1259,9 @@ mod tests {
         );
         registry.set_state("t1", stackade_protocol::api::SessionState::Ended);
         let _history = History::open(home.path()).with_registry(registry.clone());
-        assert!(!registry.runs_conversation("claude", ID));
+        assert_eq!(registry.runs_in("claude", ID, None), None);
         registry.begin_resume("t1").unwrap();
-        assert!(registry.runs_conversation("claude", ID));
+        assert!(registry.runs_in("claude", ID, None).is_some());
     }
 
     /// #647: the restored tab's last conversation since went on in another tab, so the one before it is the tab's latest
@@ -1288,7 +1292,7 @@ mod tests {
         history.note_event("claude", "t2", &body(STOP, home.path(), LATER), 3000, None);
         assert_eq!(history.latest_for_tab("t1").unwrap().session_id, ID);
         registry.begin_resume("t1").unwrap();
-        assert!(registry.runs_conversation("claude", ID));
+        assert!(registry.runs_in("claude", ID, None).is_some());
     }
 
     #[tokio::test]

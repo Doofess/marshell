@@ -13,7 +13,12 @@ project?: string,
 /**
  * Why the project's docs can't be read, such as a stopped distro.
  */
-project_note?: string, user_docs: Array<DocView>, project_docs: Array<DocView>, user_orphans: Array<CopyRow>, project_orphans: Array<CopyRow>, 
+project_note?: string, 
+/**
+ * Why the person's own docs can't be read: their folder is there and couldn't be listed. `user_docs` and
+ * `user_orphans` are then empty, which says nothing about the docs.
+ */
+user_note?: string, user_docs: Array<DocView>, project_docs: Array<DocView>, user_orphans: Array<CopyRow>, project_orphans: Array<CopyRow>, 
 /**
  * Copies Review would write or remove.
  */

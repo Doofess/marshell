@@ -16,11 +16,15 @@ const noop = () => {};
  * The open doc: its fields, the text in the editor, Save and Delete, and where the doc loads. Each error sits under its
  * field and is tied to it; a save error sits by the buttons. Every change goes up through onDraft.
  */
-export function DocForm({ textRev, draft, docError, rows, errors, busy, prefs, appChord, editorRef, onDraft, onSave, onDelete, onCopyFix }: {
+export function DocForm({ textRev, draft, docError, gone = null, unread = null, rows, errors, busy, prefs, appChord, editorRef, onDraft, onSave, onDelete, onCopyFix }: {
   /** The editor's text revision: the editor remounts on a new one, since it reads its text only when it mounts. */
   textRev: number;
   draft: Draft;
   docError?: string;
+  /** The line that says the doc's file is gone (`goneLine`): there is then nothing to delete, and no copies to list. */
+  gone?: string | null;
+  /** Why the doc's folder can't be read (`unreadLine`): its copies aren't known then, and Save and Delete… answer why. */
+  unread?: string | null;
   rows: CopyRow[];
   errors: FormErrors;
   busy: boolean;
@@ -37,8 +41,15 @@ export function DocForm({ textRev, draft, docError, rows, errors, busy, prefs, a
   const err = (key: keyof FormErrors) => (errors[key] === undefined ? undefined : id(`${key}-error`));
   const described = (key: "name" | "description" | "globs", hint?: string) => [err(key), hint].filter(Boolean).join(" ") || undefined;
   const loadsId = id("loads");
+  const noDelete = busy || gone !== null;
+  const line = gone ?? unread;
   return (
     <div className="docform">
+      {line !== null && (
+        <p id={id("line")} className="instructions__problem">
+          {line}
+        </p>
+      )}
       {docError !== undefined && <p className="instructions__problem">{docError}</p>}
       <form
         className="docform__form"
@@ -117,19 +128,19 @@ export function DocForm({ textRev, draft, docError, rows, errors, busy, prefs, a
           </p>
         </div>
         <div className="docform__actions">
-          <button type="submit" className="instructions__btn" data-primary aria-disabled={busy ? "true" : undefined}>
+          <button type="submit" className="instructions__btn" data-primary aria-disabled={busy ? "true" : undefined} aria-describedby={line === null ? undefined : id("line")}>
             Save
           </button>
           <span className="instructions__hint">Ctrl+S</span>
           {draft.oldName !== null && (
-            <button type="button" className="instructions__btn" aria-disabled={busy ? "true" : undefined} onClick={busy ? undefined : onDelete}>
+            <button type="button" className="instructions__btn" aria-disabled={noDelete ? "true" : undefined} onClick={noDelete ? undefined : onDelete}>
               Delete…
             </button>
           )}
         </div>
         {errors.save !== undefined && <p className="instructions__error">{errors.save}</p>}
       </form>
-      {draft.oldName !== null && (
+      {draft.oldName !== null && line === null && (
         <section className="docform__loads" aria-labelledby={loadsId}>
           <h3 id={loadsId} className="docform__subhead">
             Loads in
