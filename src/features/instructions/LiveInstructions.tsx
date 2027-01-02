@@ -2,6 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { ConfigPreview } from "../../generated/ConfigPreview";
 import type { CopyRow } from "../../generated/CopyRow";
 import type { Endpoint } from "../../generated/Endpoint";
+import type { LibraryView } from "../../generated/LibraryView";
 import type { ProjectInfo } from "../../generated/ProjectInfo";
 import { applyPreview, undoSnapshot } from "../../lib/api/agents";
 import { ApiError } from "../../lib/api/client";
@@ -18,7 +19,7 @@ import type { StartDir } from "../pane/place";
 import { CopiesReview } from "./CopiesReview";
 import { InstructionsPage } from "./InstructionsPage";
 import { copyFixOf, toSave } from "./instructionsModel";
-import { conflictLine, findDoc, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, undoRefusedAnnouncement } from "./instructionsState";
+import { conflictLine, draftToSave, fieldOf, findDoc, goneLine, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, undoRefusedAnnouncement } from "./instructionsState";
 import "./instructionsSheet.css";
 import "./LiveInstructions.css";
 
@@ -81,12 +82,15 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endpoint]);
 
+  // Numbers the page's requests (`Action`'s `at`): a read's answer older than what the page shows is dropped.
+  const asked = useRef(0);
   /** The view, with the project it was read for: the reducer drops an answer for a project the page has left. */
   const readView = useCallback(async () => {
     if (!endpoint) return null;
     const project = latest.current.project;
+    const at = ++asked.current;
     try {
-      return { view: await libraryView(endpoint, project), project };
+      return { view: await libraryView(endpoint, project), project, at };
     } catch (e) {
       announce(`Couldn't read the instruction library: ${message(e)}`);
       return null;
@@ -102,44 +106,64 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endpoint, s.project]);
 
-  /** Saves the draft; `hash` is a fresh disk hash ("Save over it"). True when it is saved. */
-  const save = async (hash?: string | null): Promise<boolean> => {
+  // The line over a doc whose file is gone is said once, when it shows. While a save runs it waits: a view read after the
+  // save's write and answered before the save would call a renamed file gone.
+  const gone = goneLine(s);
+  const goneSaid = useRef(false);
+  useEffect(() => {
+    if (gone === null) goneSaid.current = false;
+    else if (!goneSaid.current && !s.busy) {
+      goneSaid.current = true;
+      announce(gone);
+    }
+  }, [gone, s.busy, announce]);
+
+  /** Saves the draft; `fresh` is a view just read, whose hash it is saved over ("Save over it"). True when it is saved. */
+  const save = async (fresh?: LibraryView): Promise<boolean> => {
     const cur = latest.current;
-    const d = cur.draft;
+    const d = draftToSave(cur, fresh);
     if (!endpoint || d === null || cur.busy) return false;
     // Ctrl+S on a doc with no edit has nothing to write, and the core would refuse it as "Nothing changes."
     if (!saveNeeded(cur)) return true;
     const name = d.name.trim();
+    const { project, docRev } = cur;
     dispatch({ type: "saveStarted" });
     try {
-      const r = await saveDoc(endpoint, toSave(hash === undefined ? d : { ...d, hash }, cur.project));
+      const r = await saveDoc(endpoint, toSave(d, project));
       if (r.ok) {
-        dispatch({ type: "saved", view: r.saved.view, name });
+        dispatch({ type: "saved", view: r.saved.view, name, project, at: ++asked.current, docRev, sent: cur.draft });
         announce(`Saved ${name}.`);
+        // The save's view is another project's than the page's by now, which may list the docs as they were before the save.
+        if (latest.current.project !== project) void refresh();
         return true;
       }
       if (r.conflict) {
-        dispatch({ type: "saveConflict" });
+        dispatch({ type: "saveConflict", docRev });
         announce(conflictLine(name));
       } else {
-        dispatch({ type: "saveRefused", message: r.message });
+        dispatch({ type: "saveRefused", message: r.message, docRev });
         announce(r.message);
+        // The file may be gone since the page read it ("No doc of that name here."): a fresh view says so, and Save then writes it anew.
+        if (d.oldName !== null && fieldOf(r.message) === "save") void refresh();
       }
     } catch (e) {
-      dispatch({ type: "saveRefused", message: message(e) });
+      dispatch({ type: "saveRefused", message: message(e), docRev });
       announce(message(e));
     }
     return false;
   };
 
   const reload = async () => {
+    const { docRev } = latest.current;
     const read = await readView();
-    if (read !== null) dispatch({ type: "reloaded", ...read });
+    if (read !== null) dispatch({ type: "reloaded", ...read, docRev });
   };
   const saveOver = async () => {
+    const { docRev } = latest.current;
     const read = await readView();
-    if (read === null) return;
-    await save(findDoc(read.view, latest.current.open)?.hash ?? null);
+    // "Save over it" was pressed for the doc open then, never for one opened while the view was read.
+    if (read === null || latest.current.docRev !== docRev) return;
+    await save(read.view);
   };
 
   const answer = async (choice: SaveChoice) => {
@@ -229,6 +253,7 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
         project={s.project}
         open={s.open}
         draft={s.draft}
+        gone={gone}
         errors={s.errors}
         busy={s.busy}
         status={s.status === null ? null : snapshot === undefined ? { text: s.status.text } : { text: s.status.text, undo: () => void undo(snapshot) }}

@@ -31,11 +31,19 @@ export type State = {
   review: Review | null;
   /** Counts the times the draft's text was replaced from outside the editor; the editor's key, so it remounts on the new text. */
   textRev: number;
+  /** Counts the docs the page opened; an answer asked for an earlier one leaves the draft alone. */
+  docRev: number;
+  /** The number of the request the view came from; an answer to an earlier request is older than the view, and is dropped. */
+  at: number;
 };
 
+/**
+ * `at` numbers the page's requests: a read takes its number when it is asked, and a save when it is answered, since a read
+ * asked before that may hold the library as it was. `docRev` is the state's when the request was sent.
+ */
 export type Action =
   /** A view of the library, read for `project`; one read for another project than the page's is dropped. */
-  | { type: "viewLoaded"; view: LibraryView; project: string | null }
+  | { type: "viewLoaded"; view: LibraryView; project: string | null; at: number }
   | { type: "open"; scope: DocScope; name: string }
   | { type: "newDoc"; scope: DocScope }
   | { type: "pickProject"; path: string }
@@ -44,10 +52,11 @@ export type Action =
   | { type: "cancel" }
   | { type: "edit"; draft: Draft }
   | { type: "saveStarted" }
-  | { type: "saved"; view: LibraryView; name: string }
-  | { type: "saveRefused"; message: string }
-  | { type: "saveConflict" }
-  | { type: "reloaded"; view: LibraryView; project: string | null }
+  /** `sent` is the draft as it was when it was saved: any other draft since then holds later typing. */
+  | { type: "saved"; view: LibraryView; name: string; project: string | null; at: number; docRev: number; sent: Draft | null }
+  | { type: "saveRefused"; message: string; docRev: number }
+  | { type: "saveConflict"; docRev: number }
+  | { type: "reloaded"; view: LibraryView; project: string | null; at: number; docRev: number }
   | { type: "reviewShown"; title: string; preview: ConfigPreview }
   | { type: "reviewBusy" }
   | { type: "reviewConflict" }
@@ -59,7 +68,7 @@ export type Action =
 export function initialState(projects: ProjectInfo[], folder: StartDir): State {
   const { selected } = pickProject(projects, folder);
   const known = selected !== null && projects.some((p) => p.path === selected);
-  return { project: known ? selected : null, view: null, open: null, draft: null, errors: {}, busy: false, status: null, asking: null, conflict: null, closed: false, review: null, textRev: 0 };
+  return { project: known ? selected : null, view: null, open: null, draft: null, errors: {}, busy: false, status: null, asking: null, conflict: null, closed: false, review: null, textRev: 0, docRev: 0, at: 0 };
 }
 
 export const conflictLine = (name: string) => `${name} changed on disk since you opened it.`;
@@ -84,7 +93,30 @@ export const findDoc = (view: LibraryView | null, open: OpenDoc | null): Library
   return docs.find((d) => d.doc.name.toLowerCase() === open.name.toLowerCase())?.doc ?? null;
 };
 
-export const isDirtyNow = (s: State): boolean => s.draft !== null && isDirty(s.draft, findDoc(s.view, s.open));
+/** Unsaved edits. A draft whose doc the view no longer holds always counts: nothing on disk has its text, emptied or not. */
+export const isDirtyNow = (s: State): boolean => {
+  if (s.draft === null) return false;
+  const d = findDoc(s.view, s.open);
+  return (s.open !== null && d === null) || isDirty(s.draft, d);
+};
+
+/** Whether the open doc's file is gone. A project that wasn't read (`project_note`) says nothing about its files. */
+const isGone = (s: State): boolean => s.open !== null && s.draft !== null && s.view !== null && findDoc(s.view, s.open) === null && (s.open.scope === "user" || s.view.project_note === undefined);
+
+/** The line over an open doc whose file is gone; null while the file is there. */
+export const goneLine = (s: State): string | null => (isGone(s) ? `${s.open!.name}'s file is no longer there. Your edits are still here, and Save writes the file again.` : null);
+
+/**
+ * The draft as Save sends it. One whose file is gone goes as a new doc: the core refuses an edit of a doc it can't find.
+ * `fresh` is a view just read, for "Save over it": its hash takes the place of the one the draft was read with.
+ */
+export function draftToSave(s: State, fresh?: LibraryView): Draft | null {
+  if (s.draft === null) return null;
+  const now = fresh === undefined ? s : { ...s, view: fresh };
+  if (isGone(now)) return { ...s.draft, oldName: null, hash: null };
+  return fresh === undefined ? s.draft : { ...s.draft, hash: findDoc(fresh, s.open)?.hash ?? s.draft.hash };
+}
+
 /** Whether Save has anything to send: a new draft always (the core says what it lacks), an open doc only once edited. */
 export const saveNeeded = (s: State): boolean => s.open === null || isDirtyNow(s);
 
@@ -99,15 +131,16 @@ export function fieldOf(message: string): keyof FormErrors {
 const clear = { errors: {}, conflict: null, busy: false } as const;
 
 function proceed(s: State, next: Next): State {
+  const docRev = s.docRev + 1;
   switch (next.kind) {
     case "open": {
       const d = findDoc(s.view, { scope: next.scope, name: next.name });
-      return { ...s, ...clear, asking: null, open: { scope: next.scope, name: d?.name ?? next.name }, draft: d === null ? null : draftOf(d) };
+      return { ...s, ...clear, docRev, asking: null, open: { scope: next.scope, name: d?.name ?? next.name }, draft: d === null ? null : draftOf(d) };
     }
     case "new":
-      return { ...s, ...clear, asking: null, open: null, draft: newDraft(next.scope, next.found) };
+      return { ...s, ...clear, docRev, asking: null, open: null, draft: newDraft(next.scope, next.found) };
     case "project":
-      return { ...s, ...clear, asking: null, project: next.path, view: null, open: null, draft: null, status: null };
+      return { ...s, ...clear, docRev, asking: null, project: next.path, view: null, open: null, draft: null, status: null };
     case "close":
       return { ...s, asking: null, closed: true };
   }
@@ -119,13 +152,17 @@ function step(s: State, a: Action): State {
   switch (a.type) {
     case "viewLoaded": {
       // An answer for a project the page has left (or not yet reached) would show another project's docs under this one.
-      if (a.project !== s.project) return s;
+      // An answer older than the view would bring back what a save, a rename or a new file has changed since.
+      if (a.project !== s.project || a.at < s.at) return s;
       // A draft with no edits follows the fresh doc; one with edits is left alone.
       const fresh = findDoc(a.view, s.open);
       const follow = s.draft !== null && fresh !== null && !isDirtyNow(s);
-      // The open doc is gone from the fresh view (deleted here or outside): nothing is open any more.
-      if (s.open !== null && fresh === null) return { ...s, view: a.view, open: null, draft: null };
-      return { ...s, view: a.view, draft: follow ? draftOf(fresh) : s.draft };
+      // The open doc is gone from the fresh view (deleted here or outside): nothing is open any more, unless the draft holds
+      // unsaved edits, which are then the only copy of what was typed (#845).
+      if (s.open !== null && fresh === null && !isDirtyNow(s)) return { ...s, view: a.view, at: a.at, open: null, draft: null };
+      const next = { ...s, view: a.view, at: a.at, draft: follow ? draftOf(fresh) : s.draft };
+      // With the file gone there is nothing on disk to reload or save over.
+      return isGone(next) ? { ...next, conflict: null } : next;
     }
     case "open":
       return ask(s, { kind: "open", scope: a.scope, name: a.name });
@@ -144,19 +181,28 @@ function step(s: State, a: Action): State {
     case "saveStarted":
       return { ...s, busy: true, errors: {}, conflict: null };
     case "saved": {
+      if (a.project !== s.project) return s;
+      const status = { text: `Saved ${a.name}.` };
+      // The page went on to another doc while the save ran: only the view is news to it.
+      if (a.docRev !== s.docRev) return { ...step(s, { type: "viewLoaded", view: a.view, project: a.project, at: a.at }), status };
       // A saved doc is found under the name the draft had when it was saved; the page's view is the core's, after the save.
-      const open: OpenDoc = { scope: s.draft?.scope ?? "user", name: a.name };
+      const open: OpenDoc = { scope: a.sent?.scope ?? "user", name: a.name };
       const d = findDoc(a.view, open);
-      return { ...s, view: a.view, open, draft: d === null ? s.draft : draftOf(d), busy: false, errors: {}, conflict: null, status: { text: `Saved ${a.name}.` } };
+      // What was typed while the save ran stays, as an edit of the file just written.
+      const later = s.draft !== null && (s.draft !== a.sent || d === null);
+      const draft = later ? { ...s.draft!, oldName: d?.name ?? a.name, hash: d?.hash ?? s.draft!.hash } : d === null ? null : draftOf(d);
+      return { ...s, view: a.view, at: a.at, open, draft, busy: false, errors: {}, conflict: null, status };
     }
     case "saveRefused":
-      return { ...s, busy: false, errors: { [fieldOf(a.message)]: a.message } };
+      return a.docRev !== s.docRev ? s : { ...s, busy: false, errors: { [fieldOf(a.message)]: a.message } };
     case "saveConflict":
-      return { ...s, busy: false, conflict: conflictLine(s.draft?.name ?? s.open?.name ?? "The doc") };
+      return a.docRev !== s.docRev ? s : { ...s, busy: false, conflict: conflictLine(s.draft?.name ?? s.open?.name ?? "The doc") };
     case "reloaded": {
-      if (a.project !== s.project) return s;
+      if (a.project !== s.project || a.at < s.at) return s;
+      // Reload gives up the edits of the doc it was asked for, never those of one opened since.
+      if (a.docRev !== s.docRev) return step(s, { type: "viewLoaded", view: a.view, project: a.project, at: a.at });
       const d = findDoc(a.view, s.open);
-      return { ...s, view: a.view, draft: d === null ? s.draft : draftOf(d), conflict: null, errors: {} };
+      return { ...s, view: a.view, at: a.at, draft: d === null ? s.draft : draftOf(d), conflict: null, errors: {} };
     }
     case "reviewShown":
       return { ...s, review: { title: a.title, preview: a.preview, busy: false, conflict: false } };

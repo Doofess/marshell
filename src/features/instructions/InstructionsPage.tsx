@@ -17,6 +17,8 @@ export type InstructionsPageProps = {
   project: string | null;
   open: OpenDoc | null;
   draft: Draft | null;
+  /** The line that says the open doc's file is gone (`goneLine`). */
+  gone?: string | null;
   errors: FormErrors;
   busy: boolean;
   status: { text: string; undo?: () => void } | null;
@@ -87,7 +89,7 @@ export function InstructionsPage(p: InstructionsPageProps) {
           {p.draft === null ? (
             <p className="instructions__empty">Pick a doc, or start a new one.</p>
           ) : (
-            <DocForm textRev={p.textRev} draft={p.draft} docError={doc?.doc.error} rows={doc?.rows ?? []} errors={p.errors} busy={p.busy} prefs={p.prefs} appChord={p.appChord} editorRef={p.editorRef} onDraft={p.onDraft} onSave={p.onSave} onDelete={p.onDelete} onCopyFix={p.onCopyFix} />
+            <DocForm textRev={p.textRev} draft={p.draft} docError={doc?.doc.error} gone={p.gone} rows={doc?.rows ?? []} errors={p.errors} busy={p.busy} prefs={p.prefs} appChord={p.appChord} editorRef={p.editorRef} onDraft={p.onDraft} onSave={p.onSave} onDelete={p.onDelete} onCopyFix={p.onCopyFix} />
           )}
         </div>
       </div>

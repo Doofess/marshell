@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { CopyRow } from "../../generated/CopyRow";
@@ -133,6 +134,24 @@ describe("InstructionsPage", () => {
     const id = /id="([^"]+)"[^>]*>A doc named style already exists\./.exec(h)?.[1];
     expect(id).toBeDefined();
     expect(h).toMatch(new RegExp(`<input[^>]*aria-describedby="${id}"`));
+  });
+  // #845: the form stays open over a file that is gone; its line is what Save is described by.
+  it("says over the form that the file is gone, tells Save's reader so, and stands Delete and Loads in down", () => {
+    const line = "style has no file.";
+    const h = opened(draft({ body: "typed" }), [], { view: view(), gone: line });
+    const id = new RegExp(`<p id="([^"]+)" class="instructions__problem">${line}</p>`).exec(h)?.[1];
+    expect(id).toBeDefined();
+    expect(h).toMatch(new RegExp(`<button type="submit"[^>]*aria-describedby="${id}"[^>]*>Save<`));
+    expect(h).toMatch(/aria-disabled="true"[^>]*>Delete…</);
+    expect(h).not.toContain("Loads in");
+    const there = opened(draft(), []);
+    expect(there).not.toContain("instructions__problem");
+    expect(there).not.toMatch(/<button type="submit"[^>]*aria-describedby/);
+    expect(there).not.toMatch(/aria-disabled="true"[^>]*>Delete…</);
+  });
+  it("outlines that line in forced colors, where its fill and bar are gone", () => {
+    const css = readFileSync(new URL("./instructions.css", import.meta.url), "utf8");
+    expect(css.slice(css.indexOf("@media (forced-colors: active)"))).toMatch(/\.instructions__problem,[^{}]*\{\s*outline: 1px solid CanvasText;/);
   });
   it("has the form's labels and buttons", () => {
     const h = opened(draft(), []);
