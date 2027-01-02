@@ -2073,7 +2073,7 @@ Be careful.
     /// `security` applied, its doc file on disk, and the docs read back.
     fn on_disk(root: &Path) -> Place {
         write(root, DOC, "Be careful.\n");
-        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project);
+        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project).unwrap();
         let p = place(root, docs, &ALL);
         apply(&review(&p));
         p
@@ -2174,7 +2174,7 @@ Be careful.
         assert!(content(&cs.edits[0]).ends_with("---\nMine.\n"));
         assert_eq!(rel(root, &cs.edits[1]), AGY);
         apply(&cs.edits);
-        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project);
+        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project).unwrap();
         assert_eq!(docs[0].body, "Mine.\n");
         let st = state(&place(root, docs, &ALL));
         assert_eq!(
@@ -2202,13 +2202,13 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         write(root, ".stackade/instructions/a.md", "---\nclis: [codex]\n---\nA body\n");
-        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project);
+        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project).unwrap();
         let p = place(root, docs, &ALL);
         apply(&review(&p));
         write(root, CODEX, &read(root, CODEX).replace("A body", "A hand"));
         let cs = take_copy_plan(&p, "a", "codex", user(), &yes).unwrap();
         apply(&cs.edits);
-        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project);
+        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project).unwrap();
         assert_eq!(docs[0].body, "A hand\n");
         assert_eq!(states(&state(&place(root, docs, &ALL)), 0)[1], CopyState::InSync);
     }

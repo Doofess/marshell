@@ -14,6 +14,7 @@ use stackade_core::config::managed;
 use stackade_core::config::preview::{DEV_BUILD_DETAIL, MAX_CONFIG_BYTES, TOO_LARGE_DETAIL};
 use stackade_core::config::service::{ApplyError, ConfigService};
 use stackade_core::gitbox::sweep;
+use stackade_core::instructions::doc::list_dir;
 use stackade_core::instructions::library::uninstall_plan;
 use stackade_core::instructions::roots::Roots;
 use stackade_core::{paths, wsl};
@@ -589,10 +590,19 @@ pub fn run(
     // The docs are the person's: uninstall never removes them, so once it is done it says where they are.
     let docs_note = |out: &mut dyn Write| {
         let docs = home.join("instructions");
-        if std::fs::read_dir(&docs).is_ok_and(|mut d| {
-            d.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("md"))))
-        }) {
-            let _ = writeln!(out, "Your library docs stay in {}.", docs.display());
+        let is_doc = |path: PathBuf| path.extension().is_some_and(|x| x.eq_ignore_ascii_case("md"));
+        match list_dir(&docs) {
+            Ok(entries) if entries.iter().any(|e| is_doc(e.path())) => {
+                let _ = writeln!(out, "Your library docs stay in {}.", docs.display());
+            }
+            Ok(_) => {}
+            Err(why) => {
+                let _ = writeln!(
+                    out,
+                    "Your library docs stay in {}, which StackADE can't read: {why}.",
+                    docs.display()
+                );
+            }
         }
     };
     let left_note = "Your status line was changed since the setup and was left as it is.";
@@ -2177,6 +2187,23 @@ mod tests {
         let (_, out) = run_with(&f, "", true);
         assert!(out.contains("Your library docs stay in"), "{out}");
         assert!(!out.contains("Instruction library copies found."), "{out}");
+    }
+
+    #[test]
+    fn docs_line_says_why_the_docs_folder_cant_be_read() {
+        // The copies go whatever the folder holds (decision 31), so an uninstall neither reads nor changes it; the docs
+        // are still the person's, and a folder that can't be listed isn't one with no docs.
+        let f = installed(ORIGINAL);
+        let docs = f.home.join("instructions");
+        write(&docs, "");
+        let (code, out) = run_with(&f, "", true);
+        assert_eq!(code, 0, "{out}");
+        let line = format!(
+            "Your library docs stay in {}, which StackADE can't read: it isn't a folder.",
+            docs.display()
+        );
+        assert!(out.contains(&line), "{out}");
+        assert!(docs.exists());
     }
 
     // ---- a dev build (#307) ----

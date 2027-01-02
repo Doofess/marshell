@@ -14,7 +14,7 @@ use crate::instructions::library::{
     CantTake, Level, LevelState, Notes, Place, delete_plan, level_state, put_back_plan, review_plan, save_plan,
     shares_user_folders, stays_inside, take_copy_plan,
 };
-use crate::instructions::roots::{ExtRoots, Roots};
+use crate::instructions::roots::{ExtRoots, Roots, display};
 use crate::projects;
 use axum::Json;
 use axum::extract::{Query, State};
@@ -188,8 +188,13 @@ pub(crate) fn user_home(st: &AppState) -> PathBuf {
     windows_roots(st).map_or_else(|| st.0.home.clone(), |r| r.home)
 }
 
-fn read_user_docs(st: &AppState) -> Vec<Doc> {
-    doc::read_dir(&st.0.home.join("instructions"), DocScope::User)
+fn user_docs_dir(st: &AppState) -> PathBuf {
+    st.0.home.join("instructions")
+}
+
+/// `Err` holds the sentence for a folder that is there and can't be read.
+fn read_user_docs(st: &AppState) -> Result<Vec<Doc>, String> {
+    doc::read_dir(&user_docs_dir(st), DocScope::User)
 }
 
 /// The CLIs found on a running distro's own PATH, in CLI order; None when `wsl.exe` didn't answer (it timed out or
@@ -243,9 +248,10 @@ fn user_places_with(st: &AppState, docs: &[Doc], distro_homes: &[(String, PathBu
 }
 
 /// Every user level a doc is copied into: the Windows one first, then each running managed distro's (with the CLIs
-/// found on its PATH). Reads the user docs. Blocks.
-pub(crate) fn user_places(st: &AppState, distro_homes: &[(String, PathBuf)]) -> Vec<Place> {
-    user_places_with(st, &read_user_docs(st), distro_homes).0
+/// found on its PATH). Reads the user docs: when their folder can't be read there is no place at all, only the sentence
+/// that says why, since in a place with no docs every copy is one to remove. Blocks.
+pub(crate) fn user_places(st: &AppState, distro_homes: &[(String, PathBuf)]) -> Result<Vec<Place>, String> {
+    Ok(user_places_with(st, &read_user_docs(st)?, distro_homes).0)
 }
 
 fn read_text(path: &Path) -> Option<String> {
@@ -296,19 +302,36 @@ fn stopped_note(distro: &str) -> String {
     format!("{distro} isn't running, so this project's docs can't be read.")
 }
 
-/// A project's docs and where its copies go. `Err` holds the sentence for a project that isn't read: a `.stackade`
-/// folder that links outside the project (a cloned repo must not make StackADE read, or write, another folder), or a
-/// project that shares its folders with a user home. A distro that isn't running is the caller's to leave out
-/// (`resolve`).
+/// Why a project isn't read, as the sentence the page shows.
+#[derive(Debug)]
+enum Unread {
+    /// StackADE doesn't read such a project, so a request that names it stops.
+    Never(String),
+    /// Its docs' folder is there and couldn't be read this time: Review goes on without the project.
+    Failed(String),
+}
+
+impl Unread {
+    fn note(self) -> String {
+        match self {
+            Unread::Never(note) | Unread::Failed(note) => note,
+        }
+    }
+}
+
+/// A project's docs and where its copies go. `Err` says why a project isn't read: a `.stackade` folder that links
+/// outside the project (a cloned repo must not make StackADE read, or write, another folder), a project that shares its
+/// folders with a user home, or a docs' folder that can't be read. A distro that isn't running is the caller's to leave
+/// out (`resolve`).
 fn read_project(
     st: &AppState,
     root: &Path,
     distro: Option<&str>,
     distro_homes: &[(String, PathBuf)],
-) -> Result<Place, String> {
+) -> Result<Place, Unread> {
     let dir = root.join(".stackade").join("instructions");
     if !stays_inside(&dir, root) {
-        return Err(LINKED.to_string());
+        return Err(Unread::Never(LINKED.to_string()));
     }
     // A home folder (most likely a distro's, since Windows' own is never recorded) or a CLI home set inside the project.
     let user_levels = windows_roots(st)
@@ -316,9 +339,9 @@ fn read_project(
         .into_iter()
         .chain(distro_homes.iter().map(|(_, home)| Roots::under(home)));
     if user_levels.into_iter().any(|r| shares_user_folders(root, &r)) {
-        return Err(USER_FOLDERS.to_string());
+        return Err(Unread::Never(USER_FOLDERS.to_string()));
     }
-    let docs = doc::read_dir(&dir, DocScope::Project);
+    let docs = doc::read_dir(&dir, DocScope::Project).map_err(Unread::Failed)?;
     // In a project, found decides only the teammates note on a doc's rows: a project with no docs doesn't pay for the
     // lookup (a `wsl.exe` run in a distro), and an unknown answer leaves the note out.
     let found = match distro {
@@ -339,7 +362,7 @@ fn read_project(
 /// A project of the request: one of StackADE's, either read or with the reason it isn't.
 enum Project {
     Ready { shown: String, place: Box<Place> },
-    Unread { shown: String, note: String },
+    Unread { shown: String, why: Unread },
 }
 
 impl Project {
@@ -360,8 +383,8 @@ fn resolve(st: &AppState, root: &str, distro_homes: &[(String, PathBuf)]) -> Res
     let shown = found.info.path;
     let distro = crate::wsl::share_distro(&shown).map(str::to_string);
     if !found.read {
-        let note = stopped_note(distro.as_deref().unwrap_or_default());
-        return Ok(Project::Unread { shown, note });
+        let why = Unread::Never(stopped_note(distro.as_deref().unwrap_or_default()));
+        return Ok(Project::Unread { shown, why });
     }
     Ok(
         match read_project(st, Path::new(&shown), distro.as_deref(), distro_homes) {
@@ -369,7 +392,7 @@ fn resolve(st: &AppState, root: &str, distro_homes: &[(String, PathBuf)]) -> Res
                 shown,
                 place: Box::new(place),
             },
-            Err(note) => Project::Unread { shown, note },
+            Err(why) => Project::Unread { shown, why },
         },
     )
 }
@@ -378,7 +401,7 @@ fn resolve(st: &AppState, root: &str, distro_homes: &[(String, PathBuf)]) -> Res
 fn ready_place(st: &AppState, root: &str, distro_homes: &[(String, PathBuf)]) -> Result<Place, Stop> {
     match resolve(st, root, distro_homes)? {
         Project::Ready { place, .. } => Ok(*place),
-        Project::Unread { note, .. } => Err(Stop::clash(note)),
+        Project::Unread { why, .. } => Err(Stop::clash(why.note())),
     }
 }
 
@@ -392,6 +415,19 @@ fn waiting_row(distro: &str, note: String) -> CopyRow {
         path: None,
         state: CopyState::Waiting,
         notes: vec![note],
+        fixes: false,
+    }
+}
+
+/// The user docs' folder that can't be read, with why. It is a row among the user level's copies with no doc, because
+/// the page has no note of its own there, as `project_note` is a project's.
+fn unread_row(dir: &Path, home: &Path, why: String) -> CopyRow {
+    CopyRow {
+        cli: None,
+        distro: None,
+        path: Some(display(dir, None, home)),
+        state: CopyState::Refused,
+        notes: vec![why],
         fixes: false,
     }
 }
@@ -412,9 +448,18 @@ fn build_view(
     stopped: &[String],
     unanswered: &[String],
 ) -> Result<LibraryView, Stop> {
-    let docs = read_user_docs(st);
-    let (places, no_clis) = user_places_with(st, &docs, distro_homes);
     let home = user_home(st);
+    // A folder that can't be read has no level to judge: with no docs, every copy would be one to remove.
+    let (docs, (places, no_clis), unread) = match read_user_docs(st) {
+        Ok(docs) => {
+            let places = user_places_with(st, &docs, distro_homes);
+            (docs, places, None)
+        }
+        Err(why) => {
+            let row = unread_row(&user_docs_dir(st), &home, why);
+            (Vec::new(), (Vec::new(), Vec::new()), Some(row))
+        }
+    };
     let editable = |p: &Path| st.0.config.editable(p);
     let states: Vec<LevelState> = places.iter().map(|p| level_state(p, &home, &editable)).collect();
     let user_docs = docs
@@ -444,7 +489,11 @@ fn build_view(
         project_note: None,
         user_docs,
         project_docs: Vec::new(),
-        user_orphans: states.iter().flat_map(|s| s.orphans.iter().cloned()).collect(),
+        user_orphans: states
+            .iter()
+            .flat_map(|s| s.orphans.iter().cloned())
+            .chain(unread)
+            .collect(),
         project_orphans: Vec::new(),
         out_of_date: states.iter().map(|s| s.out_of_date).sum(),
         changed_outside: states.iter().map(|s| s.changed_outside).sum(),
@@ -454,7 +503,7 @@ fn build_view(
         let resolved = resolve(st, root, distro_homes)?;
         view.project = Some(resolved.shown().to_string());
         match resolved {
-            Project::Unread { note, .. } => view.project_note = Some(note),
+            Project::Unread { why, .. } => view.project_note = Some(why.note()),
             Project::Ready { place, .. } => {
                 let state = level_state(&place, &home, &editable);
                 view.project_docs = place
@@ -555,6 +604,7 @@ fn doc_of<'a>(req: &DocSave, dir: &Path, docs: &'a [Doc]) -> Result<(Doc, Option
         extra: old.map(|o| o.extra.clone()).unwrap_or_default(),
         hash: String::new(),
         error: None,
+        unread: false,
         duplicate: false,
     };
     Ok((doc, old))
@@ -606,12 +656,12 @@ fn save_doc(st: &AppState, req: DocSave) -> Result<DocSaved, Stop> {
     // The page's project must be one of StackADE's whichever scope is saved; only a project doc needs it read.
     let project = req.project.as_deref().map(|p| resolve(st, p, &homes)).transpose()?;
     let (dir, docs) = match (req.scope, project) {
-        (DocScope::User, _) => (st.0.home.join("instructions"), read_user_docs(st)),
+        (DocScope::User, _) => (user_docs_dir(st), read_user_docs(st).map_err(Stop::clash)?),
         (DocScope::Project, Some(Project::Ready { place, .. })) => match &place.level {
             Level::Project { root, .. } => (root.join(".stackade").join("instructions"), place.docs.clone()),
             Level::User { .. } => return Err(Stop::failed("a project's place is a project level")),
         },
-        (DocScope::Project, Some(Project::Unread { note, .. })) => return Err(Stop::clash(note)),
+        (DocScope::Project, Some(Project::Unread { why, .. })) => return Err(Stop::clash(why.note())),
         (DocScope::Project, None) => return Err(Stop::unprocessable(NEEDS_PROJECT)),
     };
     let (doc, old) = doc_of(&req, &dir, &docs)?;
@@ -635,11 +685,32 @@ fn preview_of(st: &AppState, cs: ChangeSet) -> ConfigPreview {
 
 fn review_copies(st: &AppState, req: LibraryReview) -> Result<ConfigPreview, Stop> {
     let (homes, ..) = library_distros(st);
-    let project = req.project.as_deref().map(|p| ready_place(st, p, &homes)).transpose()?;
-    let mut places = user_places(st, &homes);
+    // A folder that couldn't be read leaves its own copies out, never the other levels'.
+    let mut unread = Vec::new();
+    let project = match req.project.as_deref().map(|p| resolve(st, p, &homes)).transpose()? {
+        None => None,
+        Some(Project::Ready { place, .. }) => Some(*place),
+        Some(Project::Unread {
+            why: Unread::Failed(note),
+            ..
+        }) => {
+            unread.push(note);
+            None
+        }
+        Some(Project::Unread { why, .. }) => return Err(Stop::clash(why.note())),
+    };
+    let mut places = user_places(st, &homes).unwrap_or_else(|note| {
+        unread.insert(0, note);
+        Vec::new()
+    });
     places.extend(project);
     let editable = |p: &Path| st.0.config.editable(p);
-    Ok(preview_of(st, review_plan(&places, &user_home(st), &editable)))
+    let plan = review_plan(&places, &user_home(st), &editable);
+    // The page reads a plan with no edit as "the copies are up to date", which nobody can say of a folder left out.
+    if plan.edits.is_empty() && !unread.is_empty() {
+        return Err(Stop::clash(unread.join(" ")));
+    }
+    Ok(preview_of(st, plan))
 }
 
 /// `POST /v1/instructions/review`.
@@ -650,7 +721,7 @@ pub async fn review(State(st): State<AppState>, Json(req): Json<LibraryReview>) 
 fn delete_doc(st: &AppState, req: DocRef) -> Result<ConfigPreview, Stop> {
     let (homes, ..) = library_distros(st);
     let places = match req.scope {
-        DocScope::User => user_places(st, &homes),
+        DocScope::User => user_places(st, &homes).map_err(Stop::clash)?,
         DocScope::Project => {
             let root = req
                 .project
@@ -663,6 +734,11 @@ fn delete_doc(st: &AppState, req: DocRef) -> Result<ConfigPreview, Stop> {
         .iter()
         .find_map(|p| doc::find(&p.docs, &req.name))
         .ok_or_else(|| Stop::plain(StatusCode::NOT_FOUND, NO_DOC))?;
+    // A file nobody could read has no hash to delete it by, so the change could never be applied, and its copies may
+    // be the only text of it that can still be read.
+    if doc.unread {
+        return Err(Stop::clash(doc.error.clone().unwrap_or_default()));
+    }
     let editable = |p: &Path| st.0.config.editable(p);
     let cs = delete_plan(&places, &doc.name, &user_home(st), &editable);
     Ok(preview_of(st, cs))
@@ -685,7 +761,8 @@ fn fix_copy(st: &AppState, req: CopyFix) -> Result<ConfigPreview, Stop> {
         }
         DocScope::User => {
             let wanted = req.distro.as_deref();
-            let found = user_places(st, &homes).into_iter().find(|p| match &p.level {
+            let places = user_places(st, &homes).map_err(Stop::clash)?;
+            let found = places.into_iter().find(|p| match &p.level {
                 Level::User { distro, .. } => match (distro, wanted) {
                     (None, None) => true,
                     (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
@@ -1723,6 +1800,215 @@ mod tests {
         assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, sentence));
         assert!(fs::symlink_metadata(dir.join("security.md")).is_ok());
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    }
+
+    const PROJECT_UNREAD: &str = "StackADE can't read this project's instructions folder: it isn't a folder. The copies made from its docs stay as they are.";
+    const USER_UNREAD: &str = "StackADE can't read your instructions folder: it isn't a folder. The copies made from its docs stay as they are.";
+
+    /// Puts a file where the docs' folder was, so the folder's path is there and can't be listed. The docs go aside.
+    fn make_unreadable(dir: &Path) {
+        fs::rename(dir, dir.with_file_name("aside")).unwrap();
+        fs::write(dir, "").unwrap();
+    }
+
+    /// A user doc `security` and a project doc `api`, each with its copies written. Answers Claude Code's copy of each.
+    async fn both_levels(r: &Rig) -> (PathBuf, PathBuf) {
+        write(
+            &r.home.join("instructions").join("security.md"),
+            &doc_text("s", "Be careful.\n"),
+        );
+        write(
+            &r.project.join(".stackade").join("instructions").join("api.md"),
+            &doc_text("a", "Use the API.\n"),
+        );
+        let preview = reviewed(r, Some(&r.project)).await;
+        apply(&r.st, &preview);
+        let rules = |home: &Path| home.join(".claude").join("rules");
+        let copies = (
+            rules(&r.ext).join("stackade-security.md"),
+            rules(&r.project).join("stackade-api.md"),
+        );
+        assert!(copies.0.exists() && copies.1.exists());
+        copies
+    }
+
+    async fn reviewed(r: &Rig, project: Option<&Path>) -> ConfigPreview {
+        let (status, body) = post(&r.st, "review", &serde_json::json!({"project": project})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    fn all_under(preview: &ConfigPreview, root: &Path) -> bool {
+        !preview.files.is_empty() && preview.files.iter().all(|f| Path::new(&f.path).starts_with(root))
+    }
+
+    /// What save, delete and both copy fixes of the doc answer.
+    async fn writes_of(r: &Rig, scope: &str, name: &str) -> Vec<(StatusCode, String)> {
+        let mut save = save_of("another", "x\n");
+        save.scope = serde_json::from_value(scope.into()).unwrap();
+        save.project = Some(r.project.to_string_lossy().into_owned());
+        let doc = serde_json::json!({"scope": scope, "project": r.project, "name": name});
+        let mut answers = vec![post(&r.st, "save", &save).await, post(&r.st, "delete", &doc).await];
+        for take_copy in [false, true] {
+            let fix = serde_json::json!({
+                "scope": scope, "project": r.project, "name": name, "cli": "claude", "take_copy": take_copy,
+            });
+            answers.push(post(&r.st, "copy", &fix).await);
+        }
+        answers
+    }
+
+    #[tokio::test]
+    async fn a_project_folder_that_cant_be_read_keeps_its_copies_and_the_user_level_is_reviewed() {
+        let r = rig();
+        let (user_copy, project_copy) = both_levels(&r).await;
+        let codex = r.project.join(".codex").join("config.toml");
+        let before = (fs::read(&project_copy).unwrap(), fs::read(&codex).unwrap());
+        make_unreadable(&r.project.join(".stackade").join("instructions"));
+
+        let v = view_ok(&r.st, Some(&r.project)).await;
+        assert_eq!(v.project_note.as_deref(), Some(PROJECT_UNREAD));
+        assert!(v.project_docs.is_empty() && v.project_orphans.is_empty(), "{v:?}");
+        assert_eq!((v.out_of_date, v.user_docs.len()), (0, 1), "{v:?}");
+        // With nothing else to review, Review says why instead of "the copies are up to date".
+        let (status, body) = post(&r.st, "review", &serde_json::json!({"project": r.project})).await;
+        assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, PROJECT_UNREAD));
+        for answer in writes_of(&r, "project", "api").await {
+            assert_eq!(answer, (StatusCode::CONFLICT, PROJECT_UNREAD.to_string()));
+        }
+
+        write(
+            &r.home.join("instructions").join("security.md"),
+            &doc_text("s", "Be very careful.\n"),
+        );
+        let preview = reviewed(&r, Some(&r.project)).await;
+        assert!(all_under(&preview, &r.ext), "{:?}", preview.files);
+        apply(&r.st, &preview);
+        assert!(fs::read_to_string(&user_copy).unwrap().contains("Be very careful."));
+        assert_eq!((fs::read(&project_copy).unwrap(), fs::read(&codex).unwrap()), before);
+    }
+
+    #[tokio::test]
+    async fn a_user_folder_that_cant_be_read_keeps_its_copies_and_the_project_is_reviewed() {
+        let r = rig();
+        let (user_copy, project_copy) = both_levels(&r).await;
+        let codex = r.ext.join(".codex").join("AGENTS.md");
+        let before = (fs::read(&user_copy).unwrap(), fs::read(&codex).unwrap());
+        let folder = r.home.join("instructions");
+        make_unreadable(&folder);
+
+        let v = view_ok(&r.st, Some(&r.project)).await;
+        assert!(v.user_docs.is_empty(), "{v:?}");
+        // The page has no note of its own for the user level, so the reason is a row it already draws.
+        assert_eq!(v.user_orphans.len(), 1, "{:?}", v.user_orphans);
+        let row = &v.user_orphans[0];
+        assert_eq!(
+            (row.state, row.cli.as_deref(), row.fixes),
+            (CopyState::Refused, None, false)
+        );
+        assert_eq!(row.path.as_deref(), Some(folder.to_string_lossy().as_ref()));
+        assert_eq!(row.notes, [USER_UNREAD]);
+        assert_eq!((v.out_of_date, v.project_docs.len()), (0, 1), "{v:?}");
+        let (status, body) = post(&r.st, "review", &serde_json::json!({})).await;
+        assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, USER_UNREAD));
+        for answer in writes_of(&r, "user", "security").await {
+            assert_eq!(answer, (StatusCode::CONFLICT, USER_UNREAD.to_string()));
+        }
+
+        write(
+            &r.project.join(".stackade").join("instructions").join("api.md"),
+            &doc_text("a", "Use the new API.\n"),
+        );
+        let preview = reviewed(&r, Some(&r.project)).await;
+        assert!(all_under(&preview, &r.project), "{:?}", preview.files);
+        apply(&r.st, &preview);
+        assert!(fs::read_to_string(&project_copy).unwrap().contains("Use the new API."));
+        assert_eq!((fs::read(&user_copy).unwrap(), fs::read(&codex).unwrap()), before);
+    }
+
+    #[tokio::test]
+    async fn a_user_folder_that_cant_be_read_keeps_the_copies_in_a_distro() {
+        let dir = tempfile::tempdir().unwrap();
+        let dhome = canonical(dir.path()).join("distro-home");
+        fs::create_dir_all(&dhome).unwrap();
+        let target = DistroTarget {
+            home: dhome.clone(),
+            bridge: "/mnt/c/stackade-hook.exe".into(),
+        };
+        let r = rig_with(vec![wsl_profile()], |st| {
+            st.with_running_distros(|| vec![DISTRO.to_string()])
+                .with_distro_target(Some(target))
+                .with_distro_which(|_, words| Some(words.to_vec()))
+        });
+        managed_in(&r, &dhome.join(".claude").join("settings.json").to_string_lossy());
+        both_levels(&r).await;
+        let copy = dhome.join(".claude").join("rules").join("stackade-security.md");
+        assert!(copy.exists());
+        make_unreadable(&r.home.join("instructions"));
+        let v = view_ok(&r.st, None).await;
+        assert_eq!((v.out_of_date, v.user_orphans.len()), (0, 1), "{v:?}");
+        assert_eq!(v.user_orphans[0].notes, [USER_UNREAD]);
+        let (status, body) = post(&r.st, "review", &serde_json::json!({})).await;
+        assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, USER_UNREAD));
+        assert!(copy.exists());
+        drop(r);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_isnt_there_counts_as_empty() {
+        let r = rig();
+        both_levels(&r).await;
+        fs::remove_dir_all(r.home.join("instructions")).unwrap();
+        fs::remove_dir_all(r.project.join(".stackade")).unwrap();
+        let v = view_ok(&r.st, Some(&r.project)).await;
+        assert_eq!(v.project_note, None);
+        let gone = |rows: &[stackade_protocol::instructions::CopyRow]| {
+            !rows.is_empty() && rows.iter().all(|x| x.state == CopyState::Extra)
+        };
+        assert!(gone(&v.user_orphans) && gone(&v.project_orphans), "{v:?}");
+        let preview = reviewed(&r, Some(&r.project)).await;
+        assert_eq!(preview.files.len() as u32, v.out_of_date, "{:?}", preview.files);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_doc_another_program_holds_keeps_its_copies_and_the_others_are_reviewed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let r = rig();
+        let (copy, _) = both_levels(&r).await;
+        let before = fs::read(&copy).unwrap();
+        let dir = r.home.join("instructions");
+        write(&dir.join("style.md"), &doc_text("s", "Be brief.\n"));
+        let held = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(dir.join("security.md"))
+            .unwrap();
+
+        let why = "This doc can't be read: another program has it open.";
+        let v = view_ok(&r.st, None).await;
+        let listed: Vec<_> = v
+            .user_docs
+            .iter()
+            .map(|d| (d.doc.name.as_str(), d.doc.error.as_deref()))
+            .collect();
+        assert_eq!(listed, [("security", Some(why)), ("style", None)]);
+        let preview = reviewed(&r, None).await;
+        assert!(
+            preview.files.iter().any(|f| f.path.ends_with("stackade-style.md"))
+                && !preview.files.iter().any(|f| f.path.ends_with("stackade-security.md")),
+            "{:?}",
+            preview.files
+        );
+        apply(&r.st, &preview);
+        assert_eq!(fs::read(&copy).unwrap(), before);
+        // Delete… would take the copies too, so it isn't offered a plan for a doc whose text nobody could read.
+        let doc = serde_json::json!({"scope": "user", "name": "security"});
+        let (status, body) = post(&r.st, "delete", &doc).await;
+        assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, why));
+        drop(held);
+        let (status, body) = post(&r.st, "delete", &doc).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 
     #[tokio::test]

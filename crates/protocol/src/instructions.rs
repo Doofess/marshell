@@ -68,7 +68,8 @@ pub enum CopyState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct CopyRow {
-    /// The CLI's id; absent only on a stopped distro's Waiting row.
+    /// The CLI's id; absent only on a distro's Waiting row, and on the row that says why the user docs' folder can't be
+    /// read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cli: Option<String>,
