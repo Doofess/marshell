@@ -5,6 +5,7 @@ use serde_json::Value;
 use stackade_protocol::api::{LiveState, LiveStatus};
 use stackade_protocol::hook::{DiffKind, DiffLine, PermissionDetail};
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 /// The edit that deletes a status line chain file with a hook removal. It is there only when the file exists
@@ -394,6 +395,23 @@ pub(crate) fn wants(phrase: &str) -> String {
         .unwrap_or_else(|| "Wants to Use a Tool".to_string())
 }
 
+/// What the core keeps of a person's message, never its text: enough to tell it from another one while the app runs.
+pub(crate) fn fingerprint(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What the events of a harness say of the turn that its `Stop` ended, beside that event's own word (#813,
+/// `claude::turns`, `antigravity::turns`). Nothing for any other event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TurnEnd {
+    /// Background work brought its Done (`LiveStatus::woken`).
+    pub woken: bool,
+    /// Antigravity only: a subagent still works, so it is no Done yet.
+    pub subagents_work: bool,
+}
+
 /// The status a session has before anything is known.
 pub(crate) fn blank(now_ms: u64) -> LiveStatus {
     LiveStatus {
@@ -409,7 +427,7 @@ pub(crate) fn blank(now_ms: u64) -> LiveStatus {
         five_hour_resets_at: None,
         seven_day_pct: None,
         subagents: 0,
-        subagents_finished: 0,
+        woken: false,
     }
 }
 

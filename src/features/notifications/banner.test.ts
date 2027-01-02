@@ -74,9 +74,8 @@ describe("bannerFor: when it stays quiet", () => {
   it("is silent while the window is focused", () => {
     expect(bannerFor({ ...perm, windowFocused: true }, "windows")).toBeNull();
   });
-  it("never notifies for a stuck session or a finished subagent", () => {
+  it("never notifies for a stuck session", () => {
     expect(bannerFor({ kind: "stuck", name: "a" }, "windows")).toBeNull();
-    expect(bannerFor({ kind: "subagent-done", name: "a" }, "windows")).toBeNull();
   });
   it("says done only for a session that has been in the background for more than 30 seconds", () => {
     expect(DONE_MIN_BACKGROUND_MS).toBe(30_000);

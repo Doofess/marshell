@@ -6,7 +6,7 @@ import { READ_FAILED, SettingsReadError, SettingsSync, loadWithRetry } from "./s
 
 const ep: Endpoint = { port: 1, token: "t", platform: "windows" };
 const large = { ...DEFAULT_APPEARANCE, text_size: "large" as const };
-const N = { needs_you: { banner: true, sound: true }, done: { banner: true, sound: true }, error: { banner: true, sound: true }, subagent_sound: false, quiet_hours: { enabled: false, start: "22:00", end: "08:00" }, terminal_alerts: true };
+const N = { needs_you: { banner: true, sound: true }, done: { banner: true, sound: true }, error: { banner: true, sound: true }, quiet_hours: { enabled: false, start: "22:00", end: "08:00" }, terminal_alerts: true };
 const BR = { terminal_links: true, open_agent_html: true, cookies: "always" as const };
 const FI = { preview_tabs: true, auto_save: false, tab_indents: true, word_wrap: true, indent_guides: true, whitespace: false, scroll_past_end: false, tab_size: 4, tree_position: "automatic" as const };
 const CH = { hide_whitespace: false, wrap: false, pull_requests: true, resolved_comments: false };

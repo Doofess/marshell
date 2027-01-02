@@ -9,6 +9,7 @@ pub mod request;
 pub mod status;
 pub mod stuck;
 pub mod transcript;
+pub mod turns;
 pub mod writes;
 
 /// The leading `X.Y.Z` of `claude --version` output (`2.1.302 (Claude Code)`). Nothing else counts:

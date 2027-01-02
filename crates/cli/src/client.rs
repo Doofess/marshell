@@ -220,7 +220,7 @@ pub fn ended_live() -> stackade_protocol::api::LiveStatus {
     serde_json::from_value(serde_json::json!({
         "state": "ended", "phrase": "Ended", "since_ms": 0, "recap": null, "model": null, "effort": null,
         "context_pct": null, "five_hour_pct": null, "five_hour_resets_at": null, "seven_day_pct": null,
-        "subagents": 0, "subagents_finished": 0,
+        "subagents": 0,
     }))
     .unwrap()
 }

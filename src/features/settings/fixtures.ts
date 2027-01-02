@@ -17,7 +17,6 @@ export const SETTINGS_FIELDS: SettingField[] = [
   { category: "general", key: "startOnLogin", label: "Start StackADE when I sign in", help: "Opens the window minimised to the tray.", kind: "boolean", value: false, scope: "stackade", applies: "live" },
   { category: "notifications", key: "sounds", label: "Play sounds", help: "A soft chime when something needs you or finishes.", kind: "boolean", value: true, scope: "stackade", applies: "live" },
   { category: "notifications", key: "quietHours", label: "Quiet hours", help: "No sounds between these times, for example 22:00–07:00.", kind: "text", value: "", scope: "stackade", applies: "live" },
-  { category: "notifications", key: "subagentSounds", label: "Sounds for subagents", help: "A short tick when a subagent finishes. Off by default.", kind: "boolean", value: false, scope: "stackade", applies: "live" },
   { category: "terminal", key: "fontSize", label: "Font size", help: "In pixels. The terminal uses your own mono font.", kind: "number", value: 13, scope: "stackade", applies: "live" },
   { category: "terminal", key: "terminalTheme", label: "Terminal theme", help: "Follow the app, or pin the terminal dark or light.", kind: "enum", options: ["follow-app", "dark", "light"], value: "follow-app", scope: "stackade", applies: "live" },
   { category: "claude", key: "model", label: "Default model", help: "The model a new Claude Code session starts with.", kind: "enum", options: ["opus", "sonnet", "haiku"], value: "opus", scope: "user", applies: "new-sessions" },

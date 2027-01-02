@@ -28,15 +28,12 @@ const ESCALATE_AFTER: Duration = Duration::from_secs(60);
 const WORDS_COME_LATE: Duration = Duration::from_millis(500);
 /// The last waits of a tab that were told, by their times: one that shows again is not told again.
 const MAX_TOLD: usize = 16;
-/// The most subagent events one look can make, so a counter that jumped cannot flood.
-const MAX_SUBAGENT_EVENTS: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Cat {
     NeedsYou,
     Done,
     Error,
-    Subagent,
     /// A recognised harness's process exited, whatever its exit code. It has the switches and the sound of Done.
     Stopped,
 }
@@ -47,18 +44,16 @@ impl Cat {
             Cat::NeedsYou => SoundKind::NeedsYou,
             Cat::Done | Cat::Stopped => SoundKind::Done,
             Cat::Error => SoundKind::Error,
-            Cat::Subagent => SoundKind::SubagentDone,
         }
     }
 
-    /// The kinds that fold into one banner; a finished subagent never has one.
-    fn kind(self) -> Option<Kind> {
+    /// The kind of banner, and of what folds into one.
+    fn kind(self) -> Kind {
         match self {
-            Cat::NeedsYou => Some(Kind::NeedsYou),
-            Cat::Done => Some(Kind::Done),
-            Cat::Error => Some(Kind::Error),
-            Cat::Stopped => Some(Kind::Stopped),
-            Cat::Subagent => None,
+            Cat::NeedsYou => Kind::NeedsYou,
+            Cat::Done => Kind::Done,
+            Cat::Error => Kind::Error,
+            Cat::Stopped => Kind::Stopped,
         }
     }
 }
@@ -68,7 +63,8 @@ struct Live {
     state: LiveState,
     phrase: String,
     since_ms: u64,
-    finished: u32,
+    /// Its Done is one that background work brought (`LiveStatus::woken`).
+    woken: bool,
 }
 
 /// One wait for the user: a permission request, a question or terminal attention.
@@ -154,9 +150,10 @@ impl Tab {
     }
 
     /// The turn that ended at `since_ms`, which something else took off the row before it said so (`ReportedWaits::passed`),
-    /// to tell in the name the row had. None where a look came between and told it. Antigravity's has no recap.
-    fn passed_done(&mut self, since_ms: u64, muted: bool) -> Option<Event> {
-        if self.done_since.replace(since_ms) == Some(since_ms) {
+    /// to tell in the name the row had. None where a look came between and handled it, and where background work brought it
+    /// (`woken`, #472). Antigravity's has no recap.
+    fn passed_done(&mut self, since_ms: u64, woken: bool, muted: bool) -> Option<Event> {
+        if self.done_since.replace(since_ms) == Some(since_ms) || woken {
             return None;
         }
         Some(Event {
@@ -203,7 +200,7 @@ struct Event {
     /// It was told before and shows again: it only gets its reminder.
     again: bool,
     /// When it came: the entry's time, or the last call's of a terminal program that called again. None where it came as
-    /// the engine saw it: a stop, a finished subagent, another request on a wait.
+    /// the engine saw it: a stop, another request on a wait.
     came_ms: Option<u64>,
 }
 
@@ -328,7 +325,8 @@ impl Engine {
             // Before the row's new name: what took that turn off the row may have given it back to the shell.
             let passed = waits.passed.get(&info.tab_id).copied();
             if known && passed != tab.passed {
-                events.extend(passed.and_then(|since_ms| tab.passed_done(since_ms, info.muted)));
+                let woken = waits.passed_woken.contains(&info.tab_id);
+                events.extend(passed.and_then(|since_ms| tab.passed_done(since_ms, woken, info.muted)));
             }
             tab.passed = passed;
             tab.who = Who::among(info, &snap.sessions);
@@ -496,11 +494,6 @@ impl Engine {
         if cat == Cat::Done && !self.in_background_long(&entry.who.tab_id, now) {
             return;
         }
-        let Some(kind) = cat.kind() else {
-            // A finished subagent has a sound if the switch is on, and no banner or window.
-            out.extend(self.request(cat, cat.sound(), channel, None, quiet, now));
-            return;
-        };
         let window = self.windows.entry(cat).or_default();
         if window.until.is_some_and(|until| now < until) {
             window.entries.push(entry);
@@ -508,7 +501,14 @@ impl Engine {
         }
         window.until = Some(now + BATCH_WINDOW);
         window.entries = vec![entry.clone()];
-        out.extend(self.request(cat, cat.sound(), channel, Some(banner_of(kind, &entry)), quiet, now));
+        out.extend(self.request(
+            cat,
+            cat.sound(),
+            channel,
+            Some(banner_of(cat.kind(), &entry)),
+            quiet,
+            now,
+        ));
     }
 
     /// Ends the windows that are over. The collected events whose tab is still in that state go out as one banner.
@@ -541,10 +541,12 @@ impl Engine {
                     None => live.push(entry),
                 }
             }
-            let Some(kind) = cat.kind() else { continue };
             let banner = match live.as_slice() {
-                [one] => banner_of(kind, one),
-                many => copy::batch(kind, &many.iter().map(|e| (e.who.clone(), e.risky)).collect::<Vec<_>>()),
+                [one] => banner_of(cat.kind(), one),
+                many => copy::batch(
+                    cat.kind(),
+                    &many.iter().map(|e| (e.who.clone(), e.risky)).collect::<Vec<_>>(),
+                ),
             };
             let quiet = in_quiet_hours(&settings.quiet_hours, minute);
             out.extend(self.request(cat, cat.sound(), channel, Some(banner), quiet, now));
@@ -565,9 +567,11 @@ impl Engine {
         };
         match cat {
             Cat::NeedsYou => tab.wait.as_ref().is_some_and(|wait| wait.is_of(entry)),
-            Cat::Done => live.state == LiveState::Done && live.since_ms == entry.since_ms,
+            // Guard: the person's Done is always told (#472). Background work may have the tab busy again, or have ended a
+            // turn after it, which says nothing itself. Only a newer Done of the person's stands in its place.
+            Cat::Done => live.state != LiveState::Done || live.woken || live.since_ms == entry.since_ms,
             Cat::Error => live.state == LiveState::Error && live.since_ms == entry.since_ms,
-            Cat::Subagent | Cat::Stopped => false,
+            Cat::Stopped => false,
         }
     }
 
@@ -612,10 +616,6 @@ fn channel_of(settings: &NotifySettings, cat: Cat) -> NotifyChannel {
         Cat::NeedsYou => settings.needs_you,
         Cat::Done => settings.done,
         Cat::Error => settings.error,
-        Cat::Subagent => NotifyChannel {
-            banner: false,
-            sound: settings.subagent_sound,
-        },
         Cat::Stopped => settings.done,
     }
 }
@@ -735,14 +735,14 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
                 .as_ref()
                 .is_some_and(|s| !matches!(s.state, LiveState::NeedsPermission | LiveState::NeedsQuestion))
     });
-    let waits = |attention: &Attention, since_ms: u64, finished: u32| Live {
+    let waits = |attention: &Attention, since_ms: u64| Live {
         state: LiveState::NeedsQuestion,
         phrase: attention
             .message
             .clone()
             .unwrap_or_else(|| "Wants your attention".into()),
         since_ms,
-        finished,
+        woken: false,
     };
     // The harness's own word, in its status or as `Attention::asked_for`, is no terminal program's alert, unless it is about
     // a bell that was told as one (`Reports::attention` keeps its time): that is one wait, and one notification.
@@ -752,19 +752,19 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
     };
     let (mut status, terminal) = match (&info.state, &info.live, attention) {
         (SessionState::Running, Some(status), _) => match prompt {
-            Some(prompt) => (waits(prompt, prompt.since_ms, status.subagents_finished), false),
+            Some(prompt) => (waits(prompt, prompt.since_ms), false),
             None => (
                 Live {
                     state: status.state,
                     phrase: status.phrase.clone(),
                     since_ms: status.since_ms,
-                    finished: status.subagents_finished,
+                    woken: status.woken,
                 },
                 bell_told(status.since_ms),
             ),
         },
         (SessionState::Running, None, Some(attention)) => (
-            waits(attention, attention.since_ms, 0),
+            waits(attention, attention.since_ms),
             attention.asked_for.is_none() || bell_told(attention.since_ms),
         ),
         _ => {
@@ -805,22 +805,6 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
         risky,
         muted,
     };
-    // A subagent finished: the core's counter rose while the tab kept working. The counter only
-    // rises on a SubagentStop, so the main Stop and SessionEnd clearing the set never look like one,
-    // and a restart starts it again from 0 (it falls, and is taken as the new reading).
-    if let Some(prev) = &tab.live
-        && prev.state == LiveState::Working
-        && status.finished > prev.finished
-    {
-        for _ in 0..(status.finished - prev.finished).min(MAX_SUBAGENT_EVENTS) {
-            events.push(Event {
-                cat: Cat::Subagent,
-                entry: entry(false),
-                again: false,
-                came_ms: None,
-            });
-        }
-    }
     match status.state {
         LiveState::NeedsPermission | LiveState::NeedsQuestion => {
             let permission = status.state == LiveState::NeedsPermission;
@@ -887,7 +871,8 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
     match status.state {
         LiveState::Done if tab.done_since != Some(status.since_ms) => {
             tab.done_since = Some(status.since_ms);
-            if !(seeding || told_as_plan) {
+            // One that background work brought is never told (#472). Its time is kept all the same, as handled.
+            if !(seeding || told_as_plan || status.woken) {
                 events.push(Event {
                     cat: Cat::Done,
                     entry: entry(false),
@@ -962,7 +947,7 @@ mod tests {
             five_hour_resets_at: None,
             seven_day_pct: None,
             subagents: 0,
-            subagents_finished: 0,
+            woken: false,
         }
     }
 
@@ -1607,6 +1592,124 @@ mod tests {
         }
     }
 
+    /// A Done that background work brought (`LiveStatus::woken`).
+    fn woken(number: u32, since: u64) -> SessionInfo {
+        let mut info = done(number, since);
+        info.live.as_mut().expect("a Done is live").woken = true;
+        info
+    }
+
+    /// #472: a person's Done in one tab and one that background work brought in another, at once: only the person's is
+    /// told, whichever the notifier comes to first, and no banner folds the other in later.
+    #[test]
+    fn a_woken_done_beside_a_persons_done_says_nothing() {
+        for person in [1, 2] {
+            let mut h = H::new();
+            h.obs(0.0, vec![working(1, 1), working(2, 1)], &[]);
+            let rows = [1, 2].map(|n| if n == person { done(n, 5) } else { woken(n, 5) });
+            let req = only(h.obs(60.0, rows.to_vec(), &[]));
+            assert_eq!(banner(&req).title, format!("s{person} is done"));
+            assert_eq!((req.sound, req.flash), (Some(SoundKind::Done), false));
+            assert!(h.tick(70.0).is_empty(), "no banner of both");
+        }
+    }
+
+    /// #472: only the person's own Dones fold into a banner, and one that waits there is still told where background work
+    /// finished a turn in its tab before the window ended.
+    #[test]
+    fn a_banner_of_dones_has_the_persons_alone_and_keeps_one_that_a_woken_done_followed() {
+        let mut h = H::new();
+        h.obs(0.0, vec![working(1, 1), working(2, 1), working(3, 1)], &[]);
+        let first = vec![done(1, 5), working(2, 1), working(3, 1)];
+        assert_eq!(h.obs(60.0, first, &[]).len(), 1);
+        let others = vec![done(1, 5), done(2, 6), woken(3, 6)];
+        assert!(h.obs(61.0, others, &[]).is_empty());
+        assert!(h.obs(62.0, vec![done(1, 5), woken(2, 7), woken(3, 6)], &[]).is_empty());
+        let req = only(h.tick(64.0));
+        assert_eq!(banner(&req).title, "2 terminals are done");
+        assert_eq!(banner(&req).body, "app · s1 and app · s2");
+    }
+
+    /// #472: a person's Done that waits for its banner is told also where its tab is busy again by then: background work
+    /// may have woken it, and that turn's own Done says nothing, so this is the only telling.
+    #[test]
+    fn a_collected_done_is_told_where_its_tab_is_busy_again_when_the_window_ends() {
+        for busy in [working(2, 7), question(2, 7)] {
+            let mut h = H::new();
+            h.obs(0.0, vec![working(1, 1), working(2, 1)], &[]);
+            assert_eq!(h.obs(60.0, vec![done(1, 5), working(2, 1)], &[]).len(), 1);
+            assert!(h.obs(61.0, vec![done(1, 5), done(2, 6)], &[]).is_empty());
+            h.obs(62.0, vec![done(1, 5), busy], &[]);
+            let req = only(h.tick(64.0));
+            assert_eq!(banner(&req).title, "2 terminals are done");
+            assert_eq!(banner(&req).body, "app · s1 and app · s2");
+            assert!(h.obs(70.0, vec![done(1, 5), woken(2, 8)], &[]).is_empty());
+        }
+    }
+
+    /// #472: one answer, one telling. A newer Done of the person's is told in place of the one that waited, and a visit to
+    /// the window leaves it untold.
+    #[test]
+    fn a_collected_done_gives_way_to_a_newer_one_and_to_a_visit() {
+        let collected = || {
+            let mut h = H::new();
+            h.obs(0.0, vec![working(1, 1), working(2, 1)], &[]);
+            assert_eq!(h.obs(60.0, vec![done(1, 5), working(2, 1)], &[]).len(), 1);
+            assert!(h.obs(61.0, vec![done(1, 5), done(2, 6)], &[]).is_empty());
+            h
+        };
+        let mut h = collected();
+        let req = only(h.obs(64.0, vec![done(1, 5), done(2, 8)], &[]));
+        assert_eq!(banner(&req).title, "s2 is done");
+
+        let mut h = collected();
+        h.view(62.0, true, &[]);
+        h.leave(63.0, 100);
+        assert!(h.obs(63.5, vec![done(1, 5), working(2, 101)], &[]).is_empty());
+        assert!(h.tick(64.0).is_empty());
+    }
+
+    /// #472: a Done that background work brought is handled once: the next looks, a visit to the window and a pause say
+    /// nothing of it. The person's next turn is told as ever.
+    #[test]
+    fn a_woken_done_is_never_told_later_and_a_persons_turn_after_it_is() {
+        let mut h = H::new();
+        h.obs(0.0, vec![working(1, 1)], &[]);
+        assert!(h.obs(60.0, vec![woken(1, 5)], &[]).is_empty());
+        assert!(h.obs(61.0, vec![woken(1, 5)], &[]).is_empty());
+        h.view(62.0, true, &[]);
+        h.leave(63.0, 3);
+        h.e.discard_pending();
+        assert!(h.obs(120.0, vec![woken(1, 5)], &[]).is_empty());
+        // Its time is kept as handled, however the row brings it back.
+        assert!(h.obs(121.0, vec![done(1, 5)], &[]).is_empty());
+        assert!(h.tick(200.0).is_empty());
+        assert!(h.obs(210.0, vec![working(1, 200)], &[]).is_empty());
+        let req = only(h.obs(220.0, vec![done(1, 210)], &[]));
+        assert_eq!(banner(&req).title, "s1 is done");
+        assert_eq!(req.sound, Some(SoundKind::Done));
+    }
+
+    /// #472: one that something took off the row before a look saw it (`ReportedWaits::passed_woken`) says nothing either,
+    /// whether the look saw it as Done or not.
+    #[test]
+    fn a_passed_woken_done_is_not_told() {
+        for seen_as_done in [true, false] {
+            let mut h = H::new();
+            h.obs(0.0, vec![working(1, 1)], &[]);
+            h.waits.passed.insert("t1".into(), 5);
+            h.waits.passed_woken.insert("t1".into());
+            let first = if seen_as_done { woken(1, 5) } else { working(1, 6) };
+            assert!(h.obs(60.0, vec![first], &[]).is_empty(), "seen as Done: {seen_as_done}");
+            assert!(h.obs(71.0, vec![woken(1, 5)], &[]).is_empty(), "later: {seen_as_done}");
+            assert!(h.tick(80.0).is_empty());
+            // The person's next one, passed too, is told.
+            h.waits.passed.insert("t1".into(), 8);
+            h.waits.passed_woken.clear();
+            assert_eq!(h.obs(90.0, vec![working(1, 9)], &[]).len(), 1);
+        }
+    }
+
     /// #796: of two requests open at once the second, told as it came, shows again once the first one's prompt is over.
     #[test]
     fn a_wait_that_shows_again_is_reminded_of_and_not_told_again() {
@@ -1841,103 +1944,51 @@ mod tests {
         assert_eq!(banner(&req).body, "Stopped: server error.");
     }
 
-    fn subagents(number: u32, running: u32, finished: u32, state: LiveState) -> SessionInfo {
-        let mut l = live(state, "Thinking", 1);
+    /// A turn that goes on with `running` subagents at work.
+    fn subagents(number: u32, running: u32) -> SessionInfo {
+        let mut l = live(LiveState::Working, "Thinking", 1);
         l.subagents = running;
-        l.subagents_finished = finished;
         row(number, Some(l))
     }
 
+    /// #472: a finished subagent tells nothing: no sound, no banner, no flash.
     #[test]
-    fn a_finished_subagent_plays_its_sound_only_when_the_switch_is_on() {
+    fn a_finished_subagent_says_nothing() {
         let mut h = H::new();
-        h.obs(0.0, vec![subagents(1, 2, 0, LiveState::Working)], &[]);
-        assert!(h.obs(1.0, vec![subagents(1, 1, 1, LiveState::Working)], &[]).is_empty());
-        h.settings.subagent_sound = true;
-        let req = only(h.obs(10.0, vec![subagents(1, 0, 2, LiveState::Working)], &[]));
-        assert_eq!(
-            (req.banner, req.sound, req.flash),
-            (None, Some(SoundKind::SubagentDone), false)
-        );
+        h.obs(0.0, vec![subagents(1, 2)], &[]);
+        assert!(h.obs(60.0, vec![subagents(1, 1)], &[]).is_empty());
+        assert!(h.obs(70.0, vec![subagents(1, 0)], &[]).is_empty());
+        assert!(h.tick(80.0).is_empty());
     }
 
+    /// #472: beside a Done that background work brought, the person's own wait (a subagent's permission or question among
+    /// them) with its reminder, an error and a stopped harness are told as ever. Only a Done is ever marked.
     #[test]
-    fn a_subagent_event_is_one_per_increment_and_the_sound_is_limited() {
+    fn a_wait_an_error_and_a_stop_are_told_beside_a_woken_done() {
         let mut h = H::new();
-        h.settings.subagent_sound = true;
-        h.obs(0.0, vec![subagents(1, 3, 0, LiveState::Working)], &[]);
-        // Two finish between two looks: two events, one sound.
-        let got = h.obs(10.0, vec![subagents(1, 1, 2, LiveState::Working)], &[]);
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].sound, Some(SoundKind::SubagentDone));
-        // Three seconds on, the next one sounds again.
-        assert_eq!(h.obs(13.0, vec![subagents(1, 0, 3, LiveState::Working)], &[]).len(), 1);
-    }
+        h.obs(0.0, vec![working(1, 1), working(2, 1)], &[]);
+        assert!(h.obs(40.0, vec![woken(1, 5), working(2, 1)], &[]).is_empty());
+        let mut asks = perm(1, 50);
+        asks.live.as_mut().expect("a wait is live").woken = true;
+        let req = only(h.obs(50.0, vec![asks, working(2, 1)], &[hold(1, "r1", None)]));
+        assert_eq!((req.sound, req.flash), (Some(SoundKind::NeedsYou), true));
+        assert!(req.banner.is_some());
+        assert_eq!(only(h.tick(111.0)).sound, Some(SoundKind::Escalation));
+        let req = only(h.obs(120.0, vec![question(1, 60), working(2, 1)], &[]));
+        assert_eq!(req.sound, Some(SoundKind::NeedsYou));
+        let failed = row(2, Some(live(LiveState::Error, "Server Error", 70)));
+        let req = only(h.obs(130.0, vec![question(1, 60), failed], &[]));
+        assert_eq!(req.sound, Some(SoundKind::Error));
 
-    #[test]
-    fn the_main_stop_clearing_the_count_is_not_a_finished_subagent() {
         let mut h = H::new();
-        h.settings.subagent_sound = true;
-        h.obs(0.0, vec![subagents(1, 2, 0, LiveState::Working)], &[]);
-        assert!(h.obs(1.0, vec![subagents(1, 0, 0, LiveState::Working)], &[]).is_empty());
-    }
-
-    #[test]
-    fn session_end_clearing_the_count_is_not_a_finished_subagent() {
-        let mut h = H::new();
-        h.settings.subagent_sound = true;
-        h.obs(0.0, vec![subagents(1, 2, 0, LiveState::Working)], &[]);
-        assert!(h.obs(1.0, vec![subagents(1, 0, 0, LiveState::Ended)], &[]).is_empty());
-    }
-
-    #[test]
-    fn a_restart_resetting_the_counter_is_not_a_finished_subagent() {
-        let mut h = H::new();
-        h.settings.subagent_sound = true;
-        h.obs(0.0, vec![subagents(1, 1, 3, LiveState::Working)], &[]);
-        assert!(h.obs(1.0, vec![subagents(1, 0, 0, LiveState::Working)], &[]).is_empty());
-        // The counter starts again from the new process.
-        assert_eq!(h.obs(10.0, vec![subagents(1, 0, 1, LiveState::Working)], &[]).len(), 1);
-    }
-
-    #[test]
-    fn a_subagent_that_stops_while_the_tab_is_not_working_is_not_announced() {
-        let mut h = H::new();
-        h.settings.subagent_sound = true;
-        h.obs(0.0, vec![done(1, 1)], &[]);
-        assert!(h.obs(1.0, vec![subagents(1, 0, 1, LiveState::Done)], &[]).is_empty());
-    }
-
-    #[test]
-    fn a_muted_tab_or_a_focused_window_hears_no_subagent() {
-        let mut h = H::new();
-        h.settings.subagent_sound = true;
         h.obs(
             0.0,
-            vec![
-                subagents(1, 2, 0, LiveState::Working),
-                subagents(2, 2, 0, LiveState::Working),
-            ],
+            vec![typed(Some("grok"), CommandState::Running), working(2, 1)],
             &[],
         );
-        let mut muted = subagents(1, 1, 1, LiveState::Working);
-        muted.muted = true;
-        assert!(
-            h.obs(1.0, vec![muted, subagents(2, 2, 0, LiveState::Working)], &[])
-                .is_empty()
-        );
-        h.view(2.0, true, &[]);
-        assert!(
-            h.obs(
-                3.0,
-                vec![
-                    subagents(1, 1, 1, LiveState::Working),
-                    subagents(2, 1, 1, LiveState::Working)
-                ],
-                &[]
-            )
-            .is_empty()
-        );
+        let rows = vec![typed(None, prompt(Some(0))), woken(2, 5)];
+        let req = only(h.obs(40.0, rows, &[]));
+        assert_eq!(banner(&req).title, "app · s1 stopped");
     }
 
     fn three_idle() -> Vec<SessionInfo> {

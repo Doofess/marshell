@@ -3,7 +3,7 @@ import "./Onboarding.css";
 
 export type NotificationPermission = "not-asked" | "granted" | "denied";
 
-export const SOUNDS = ["Needs you", "Escalation", "Done", "Subagent done", "Error"] as const;
+export const SOUNDS = ["Needs you", "Escalation", "Done", "Error"] as const;
 
 const OS_WORD: Record<Os, string> = { windows: "Windows", mac: "macOS", linux: "your desktop" };
 const SETTINGS_PATH: Record<Os, string> = {

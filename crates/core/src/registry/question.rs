@@ -115,6 +115,7 @@ impl Questions {
             phrase: "Has a Question".to_string(),
             detail: None,
             since_ms: queued.since_ms,
+            woken: false,
         })
     }
 
@@ -205,6 +206,8 @@ pub(super) struct Said {
     pub(super) phrase: String,
     pub(super) detail: Option<String>,
     pub(super) since_ms: u64,
+    /// As `LiveStatus::woken`, of a Done that another word took the place of.
+    pub(super) woken: bool,
 }
 
 impl Said {
@@ -214,6 +217,7 @@ impl Said {
             phrase: live.phrase.clone(),
             detail: live.detail.clone(),
             since_ms: live.since_ms,
+            woken: live.woken,
         }
     }
 
@@ -223,6 +227,7 @@ impl Said {
         live.phrase = self.phrase.clone();
         live.detail = self.detail.clone();
         live.since_ms = self.since_ms;
+        live.woken = self.woken;
     }
 }
 
@@ -440,6 +445,7 @@ impl Entry {
             phrase: WORKING.to_string(),
             detail: None,
             since_ms: now_ms,
+            woken: false,
         });
         now.put_on(live);
         self.asked.answered = Some(Answered {
@@ -457,12 +463,10 @@ impl Entry {
         let Answered { said, at_ms, .. } = self.asked.answered.as_ref()?;
         let live = self.hooked.as_ref()?;
         let left = live.state == LiveState::Working && live.phrase == WORKING && live.since_ms == *at_ms;
-        left.then(|| LiveStatus {
-            state: said.state,
-            phrase: said.phrase.clone(),
-            detail: said.detail.clone(),
-            since_ms: said.since_ms,
-            ..live.clone()
+        left.then(|| {
+            let mut before = live.clone();
+            said.put_on(&mut before);
+            before
         })
     }
 
@@ -493,9 +497,7 @@ impl Entry {
         let Some(said) = latest.filter(|_| self.asked.open()) else {
             return;
         };
-        next.state = said.state;
-        next.phrase = said.phrase.clone();
-        next.detail = said.detail.clone();
+        said.put_on(next);
         next.since_ms = self
             .hooked
             .as_ref()
@@ -508,12 +510,7 @@ impl Entry {
         let of = Asked::of(body);
         let mut open = self.asked.asked.iter_mut().filter(|asked| asked.said.is_none());
         if let Some(asked) = open.find(|a| a.tool == of.tool && a.input == of.input && a.agent == of.agent) {
-            asked.said = Some(Said {
-                state: next.state,
-                phrase: next.phrase.clone(),
-                detail: next.detail.clone(),
-                since_ms: next.since_ms,
-            });
+            asked.said = Some(Said::of(next));
         }
     }
 }
@@ -589,7 +586,7 @@ impl Registry {
             let notification = event == Some("Notification");
             let before = entry.before_answer().filter(|_| !notification);
             let mut next = f(before.as_ref().or(entry.hooked.as_ref()))?;
-            if entry.holds_end(body, &mut next, &view) {
+            if entry.holds_end(body, &next, &view) {
                 return None;
             }
             if event == Some("PermissionRequest") {

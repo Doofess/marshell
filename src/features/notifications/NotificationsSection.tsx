@@ -33,7 +33,7 @@ export type NotificationsHandlers = {
 };
 
 /**
- * Settings → Notifications: which events show a banner or play a sound, whether a finished subagent does, and the quiet hours.
+ * Settings → Notifications: which events show a banner or play a sound, and the quiet hours.
  * It also holds the one setting that is not a notification, what the close button does, since a person who turns off the tray looks here.
  * Presentational: `NotificationsSection` reads and saves, this draws. `settings` is null until they have been read; `closeToTray` is null until chosen, and counts as on.
  */
@@ -64,12 +64,6 @@ export function NotificationsView({
             <Switch label="Sound" checked={settings[key].sound} onChange={(sound) => channel(key, { sound })} {...(soundHelp === undefined ? {} : { reason: soundHelp })} />
           </section>
         ))}
-      {settings !== null && (
-        <section className="notifications-dialog__group" aria-label="Subagent done">
-          <h3 className="notifications-dialog__name">Subagent done</h3>
-          <Switch label="Sound" checked={settings.subagent_sound} onChange={(subagent_sound) => onChange({ ...settings, subagent_sound })} reason="A short sound when a subagent finishes." />
-        </section>
-      )}
       {settings !== null && (
         <section className="notifications-dialog__group" aria-label="Terminal programs">
           <h3 className="notifications-dialog__name">Terminal programs</h3>

@@ -3,8 +3,8 @@ import { terminalLabel } from "../sidebar/labels";
 
 export type { Os };
 
-/** The things the plan says may ask for the user's eyes. A stuck session and a finished subagent never do. */
-export type NotifyKind = "needs-permission" | "needs-question" | "done" | "error" | "stuck" | "subagent-done";
+/** The things the plan says may ask for the user's eyes. A stuck session never does. */
+export type NotifyKind = "needs-permission" | "needs-question" | "done" | "error" | "stuck";
 
 export type NotifyEvent = {
   kind: NotifyKind;
@@ -59,7 +59,6 @@ export function bannerFor(e: NotifyEvent, os: Os): Banner | null {
   if (e.windowFocused) return null;
   switch (e.kind) {
     case "stuck":
-    case "subagent-done":
       return null;
     case "done":
       return (e.backgroundMs ?? 0) > DONE_MIN_BACKGROUND_MS ? { ...base(e), title: `${e.name} is done`, body: e.detail ?? "Done", actions: ["Open"] } : null;

@@ -157,6 +157,11 @@ pub fn is_question_tool(tool: &Value) -> bool {
 /// The tool that ends plan mode: its permission request asks for a yes to the plan.
 const PLAN_TOOL: &str = "ExitPlanMode";
 
+/// Whether `tool` ran only once the person had answered it: the question's tool, or the plan's.
+pub(crate) fn asks_the_person(tool: &Value) -> bool {
+    is_question_tool(tool) || tool == PLAN_TOOL
+}
+
 /// What the row says while a plan waits for its yes.
 const PLAN: &str = "Has a Plan to Approve";
 
@@ -313,6 +318,8 @@ pub fn fold_event_with(
     if prev.is_some() && (state != next.state || asks_again) {
         next.since_ms = now_ms;
     }
+    // A notification keeps the Done it finds. Of a `Stop`'s own, `claude::turns` says it.
+    next.woken &= state == LiveState::Done && str_at(body, "/hook_event_name") == Some("Notification");
     next.state = state;
     next.phrase = phrase;
     next.detail = detail;
