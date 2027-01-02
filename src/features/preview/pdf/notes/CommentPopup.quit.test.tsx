@@ -26,7 +26,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 /** The popup on a note whose comment is `had`, with `typed` in its box. */
-function popup(had: string, typed: string, done?: (text: string | null) => void) {
+function popup(had: string, typed: string, done?: (text: string | null) => void, keep?: { current: (() => boolean) | null }) {
   const answers: Array<string | null> = [];
   const onClose = vi.fn();
   const note = { focus: vi.fn() } as unknown as HTMLElement;
@@ -49,7 +49,7 @@ function popup(had: string, typed: string, done?: (text: string | null) => void)
   };
   const box = { value: typed, focus: () => {}, setSelectionRange: () => {} };
   const h = mountHook(() => {
-    const tree = CommentPopup({ request, onClose });
+    const tree = CommentPopup({ request, onClose, keep });
     // The page sets the refs before the effects run.
     (tree.props.ref as { current: unknown }).current = root;
     (elements(tree).find((e) => e.type === "textarea")!.props.ref as { current: unknown }).current = box;
@@ -74,6 +74,14 @@ describe("a press outside a note's comment popup (#782)", () => {
     pressOutside();
     expect(t.answers).toEqual([""]);
     t.h.unmount();
+  });
+
+  it("keeps it once, though the popup then goes", () => {
+    const t = popup("", "see the table");
+    pressOutside();
+    t.h.unmount();
+    expect(t.answers).toEqual(["see the table"]);
+    expect(t.onClose).toHaveBeenCalledOnce();
   });
 
   // A PDF keeps the line breaks it was written with; a textarea's value has only "\n".
@@ -115,6 +123,25 @@ describe("a press outside a note's comment popup (#782)", () => {
     t.h.unmount();
     runner.discard();
     runner.close();
+  });
+});
+
+describe("a note's comment popup that the view ends (#847)", () => {
+  it("keeps what was typed, once", () => {
+    const keep = { current: null as (() => boolean) | null };
+    const t = popup("", "see the table", undefined, keep);
+    expect(keep.current!()).toBe(true);
+    expect(keep.current!()).toBe(false);
+    t.h.unmount();
+    expect(t.answers).toEqual(["see the table"]);
+  });
+
+  it("is left open with nothing typed in it", () => {
+    const keep = { current: null as (() => boolean) | null };
+    const t = popup("as it was", "as it was", undefined, keep);
+    expect(keep.current!()).toBe(false);
+    expect(t.answers).toEqual([]);
+    t.h.unmount();
   });
 });
 

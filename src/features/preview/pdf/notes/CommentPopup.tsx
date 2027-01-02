@@ -44,17 +44,19 @@ type Props = {
   onClose: () => void;
   /** Extra style for the popup's box in the page. */
   style?: CSSProperties;
+  /** Gets the popup's way to end itself keeping what was typed, for the view: false when there was nothing to keep. */
+  keep?: { current: (() => boolean) | null };
 };
 
 /**
  * The comment popup of a note, beside the note inside its page's box. One popup serves one request: draw it with a `key`
- * of its own, so a newer request unmounts it, which cancels it. It takes the keyboard when it opens and gives it back to the
- * note when it goes. It isn't modal (the page stays readable), so Tab goes round inside it, and it ends by Done, Cancel,
- * Delete comment, Esc, Ctrl+Enter, or a pointer down anywhere outside it, which keeps what was typed as Done does: only
- * Cancel and Esc drop it (#782). Esc and Ctrl+Enter are taken here, in a native listener on its own element, which runs
- * before the pane's and the editor's: neither sees them.
+ * of its own, so a newer request unmounts it. It takes the keyboard when it opens and gives it back to the note when it
+ * goes. It isn't modal (the page stays readable), so Tab goes round inside it, and it ends by Done, Cancel, Delete comment,
+ * Esc, Ctrl+Enter, or a pointer down anywhere outside it. That press, and every other way it goes, keeps what was typed as
+ * Done does: only Cancel and Esc drop it (#782, #847). Esc and Ctrl+Enter are taken here, in a native listener on its own
+ * element, which runs before the pane's and the editor's: neither sees them.
  */
-export function CommentPopup({ request, onClose, style }: Props) {
+export function CommentPopup({ request, onClose, style, keep }: Props) {
   useCoverPage();
   const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -90,8 +92,23 @@ export function CommentPopup({ request, onClose, style }: Props) {
     return typed !== undefined && lf(typed) !== lf(live.current.request.text);
   }, []);
 
+  // Ends it as Done when there is something to keep, and says so.
+  const keepTyped = useCallback(() => {
+    if (ended.current || !retyped()) return false;
+    end("done");
+    return true;
+  }, [end, retyped]);
+
   // A quit ends a comment being typed as Done would, so it is in the notes before they are drafted (#782).
-  useEffect(() => onQuit({ finish: () => void (retyped() && end("done")) }), [end, retyped]);
+  useEffect(() => onQuit({ finish: () => void keepTyped() }), [keepTyped]);
+
+  // The view ends it through `keep` before it takes the note away. Going any other way (the page dropped, another session, a
+  // newer request), it is kept here (#847): in a layout effect, whose cleanup runs before the view's other cleanups, so its note
+  // editor is still there to take the text, and before the box is let go. Strict mode's trial run has nothing typed.
+  useLayoutEffect(() => {
+    if (keep) keep.current = keepTyped;
+    return () => void keepTyped();
+  }, [keep, keepTyped]);
 
   // The textarea takes the keyboard, the caret after the text.
   useEffect(() => {
@@ -156,8 +173,8 @@ export function CommentPopup({ request, onClose, style }: Props) {
     };
   }, [end, retyped]);
 
-  // Going away, by any road: an answer not yet given is a Cancel (a newer request, or the page dropped), and the keyboard goes
-  // back to the note unless the person has already put it somewhere else. Strict mode's trial unmount is told apart by a
+  // Going away, by any road: an answer not yet given has nothing typed to keep, so it is a Cancel, and the keyboard goes back
+  // to the note unless the person has already put it somewhere else. Strict mode's trial unmount is told apart by a
   // microtask, which runs only after the trial remount has set `mounted` again.
   useEffect(() => {
     mounted.current = true;
