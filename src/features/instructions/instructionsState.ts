@@ -21,10 +21,14 @@ export type State = {
   view: LibraryView | null;
   open: OpenDoc | null;
   draft: Draft | null;
+  /** The open doc as the view has it, or as it was last read while its folder can't be read; null for a new or a gone one. */
+  lastRead: LibraryDoc | null;
   errors: FormErrors;
   busy: boolean;
   /** The bar's line; a `snapshot` is what Undo puts back. */
   status: { text: string; snapshot?: string } | null;
+  /** Why the last preview or apply was refused; a view asked after request `at` takes it away, since it may not hold any more. */
+  refused: { text: string; at: number } | null;
   asking: Next | null;
   conflict: string | null;
   closed: boolean;
@@ -61,6 +65,8 @@ export type Action =
   | { type: "reviewBusy" }
   | { type: "reviewConflict" }
   | { type: "reviewCancelled" }
+  /** A preview or an apply was refused; `at` is the page's latest request then. */
+  | { type: "refused"; text: string; at: number }
   /** `deleted` is `deletedDoc` when Apply was pressed, the very object: opening or saving a doc makes a new one. */
   | { type: "applied"; snapshot: string; deleted: OpenDoc | null }
   | { type: "undone" };
@@ -69,7 +75,7 @@ export type Action =
 export function initialState(projects: ProjectInfo[], folder: StartDir): State {
   const { selected } = pickProject(projects, folder);
   const known = selected !== null && projects.some((p) => p.path === selected);
-  return { project: known ? selected : null, view: null, open: null, draft: null, errors: {}, busy: false, status: null, asking: null, conflict: null, closed: false, review: null, textRev: 0, docRev: 0, at: 0 };
+  return { project: known ? selected : null, view: null, open: null, draft: null, lastRead: null, errors: {}, busy: false, status: null, refused: null, asking: null, conflict: null, closed: false, review: null, textRev: 0, docRev: 0, at: 0 };
 }
 
 export const conflictLine = (name: string) => `${name} changed on disk since you opened it.`;
@@ -94,15 +100,17 @@ export const findDoc = (view: LibraryView | null, open: OpenDoc | null): Library
   return docs.find((d) => d.doc.name.toLowerCase() === open.name.toLowerCase())?.doc ?? null;
 };
 
-/** Unsaved edits. A draft whose doc the view no longer holds always counts: nothing on disk has its text, emptied or not. */
-export const isDirtyNow = (s: State): boolean => {
-  if (s.draft === null) return false;
-  const d = findDoc(s.view, s.open);
-  return (s.open !== null && d === null) || isDirty(s.draft, d);
-};
+/** Unsaved edits. A draft whose doc is gone (`lastRead`) always counts: nothing on disk has its text, emptied or not. */
+export const isDirtyNow = (s: State): boolean => s.draft !== null && ((s.open !== null && s.lastRead === null) || isDirty(s.draft, s.lastRead));
 
-/** Whether the open doc's file is gone. A project that wasn't read (`project_note`) says nothing about its files. */
-const isGone = (s: State): boolean => s.open !== null && s.draft !== null && s.view !== null && findDoc(s.view, s.open) === null && (s.open.scope === "user" || s.view.project_note === undefined);
+/** Why the open doc's folder wasn't read. The view then lists none of its docs, which says nothing about their files. */
+const unreadNote = (s: State): string | null => (s.open === null ? null : (s.open.scope === "user" ? s.view?.user_note : s.view?.project_note) ?? null);
+
+/** The line over an open doc whose folder can't be read; null while it can. */
+export const unreadLine = (s: State): string | null => (s.draft === null ? null : unreadNote(s));
+
+/** Whether the open doc's file is gone. */
+const isGone = (s: State): boolean => s.open !== null && s.draft !== null && s.view !== null && findDoc(s.view, s.open) === null && unreadNote(s) === null;
 
 /** The line over an open doc whose file is gone; null while the file is there. */
 export const goneLine = (s: State): string | null => (isGone(s) ? `${s.open!.name}'s file is no longer there. Your edits are still here, and Save writes the file again.` : null);
@@ -135,7 +143,7 @@ export function fieldOf(message: string): keyof FormErrors {
   return "save";
 }
 
-const clear = { errors: {}, conflict: null, busy: false } as const;
+const clear = { errors: {}, conflict: null, busy: false, refused: null } as const;
 
 function proceed(s: State, next: Next): State {
   const docRev = s.docRev + 1;
@@ -155,6 +163,9 @@ function proceed(s: State, next: Next): State {
 
 const ask = (s: State, next: Next): State => (isDirtyNow(s) ? { ...s, asking: next } : proceed(s, next));
 
+/** The refused change's reason beside a view read as request `at`: one asked before the refusal leaves it on the page. */
+const refusedStill = (s: State, at: number): State["refused"] => (s.refused !== null && at > s.refused.at ? null : s.refused);
+
 function step(s: State, a: Action): State {
   switch (a.type) {
     case "viewLoaded": {
@@ -165,9 +176,12 @@ function step(s: State, a: Action): State {
       const fresh = findDoc(a.view, s.open);
       const follow = s.draft !== null && fresh !== null && !isDirtyNow(s);
       // The open doc is gone from the fresh view (deleted here or outside): nothing is open any more, unless the draft holds
-      // unsaved edits, which are then the only copy of what was typed (#845).
-      if (s.open !== null && fresh === null && !isDirtyNow(s)) return { ...s, view: a.view, at: a.at, open: null, draft: null };
-      const next = { ...s, view: a.view, at: a.at, draft: follow ? draftOf(fresh) : s.draft };
+      // unsaved edits, which are then the only copy of what was typed (#845), or its folder can't be read, so the file is
+      // there for all the page knows (#848).
+      const next = { ...s, view: a.view, at: a.at, draft: follow ? draftOf(fresh) : s.draft, refused: refusedStill(s, a.at) };
+      if (s.open !== null && fresh === null && !isDirtyNow(s) && unreadLine(next) === null) return { ...next, open: null, draft: null };
+      // A save refused while the folder couldn't be read was refused for that, which is over.
+      if (unreadNote(s) !== null && unreadNote(next) === null) next.errors = { ...s.errors, save: undefined };
       // With the file gone there is nothing on disk to reload or save over.
       return isGone(next) ? { ...next, conflict: null } : next;
     }
@@ -198,7 +212,7 @@ function step(s: State, a: Action): State {
       // What was typed while the save ran stays, as an edit of the file just written.
       const later = s.draft !== null && (s.draft !== a.sent || d === null);
       const draft = later ? { ...s.draft!, oldName: d?.name ?? a.name, hash: d?.hash ?? s.draft!.hash } : d === null ? null : draftOf(d);
-      return { ...s, view: a.view, at: a.at, open, draft, busy: false, errors: {}, conflict: null, status };
+      return { ...s, ...clear, view: a.view, at: a.at, open, draft, status };
     }
     case "saveRefused":
       return a.docRev !== s.docRev ? s : { ...s, busy: false, errors: { [fieldOf(a.message)]: a.message } };
@@ -209,18 +223,20 @@ function step(s: State, a: Action): State {
       // Reload gives up the edits of the doc it was asked for, never those of one opened since.
       if (a.docRev !== s.docRev) return step(s, { type: "viewLoaded", view: a.view, project: a.project, at: a.at });
       const d = findDoc(a.view, s.open);
-      return { ...s, view: a.view, at: a.at, draft: d === null ? s.draft : draftOf(d), conflict: null, errors: {} };
+      return { ...s, view: a.view, at: a.at, draft: d === null ? s.draft : draftOf(d), conflict: null, errors: {}, refused: refusedStill(s, a.at) };
     }
     case "reviewShown":
-      return { ...s, review: { title: a.title, preview: a.preview, busy: false, conflict: false, deletes: a.deletes } };
+      return { ...s, refused: null, review: { title: a.title, preview: a.preview, busy: false, conflict: false, deletes: a.deletes } };
     case "reviewBusy":
       return s.review === null ? s : { ...s, review: { ...s.review, busy: true } };
     case "reviewConflict":
       return s.review === null ? s : { ...s, review: { ...s.review, busy: false, conflict: true } };
     case "reviewCancelled":
       return { ...s, review: null };
+    case "refused":
+      return { ...s, refused: { text: a.text, at: a.at } };
     case "applied": {
-      const next = { ...s, review: null, status: { text: "Copies updated.", snapshot: a.snapshot } };
+      const next = { ...s, review: null, refused: null, status: { text: "Copies updated.", snapshot: a.snapshot } };
       // The person deleted this doc, so it closes with its unsaved edits: only a file that goes without them keeps its doc open.
       return a.deleted !== null && s.open === a.deleted ? { ...next, ...clear, docRev: s.docRev + 1, open: null, draft: null } : next;
     }
@@ -229,9 +245,15 @@ function step(s: State, a: Action): State {
   }
 }
 
+/** `n` with its open doc as last read: a view that couldn't read the folder leaves the one `s` had for the same open doc. */
+function withLastRead(s: State, n: State): State {
+  const lastRead = findDoc(n.view, n.open) ?? (n.open === s.open && unreadNote(n) !== null ? s.lastRead : null);
+  return lastRead === n.lastRead ? n : { ...n, lastRead };
+}
+
 /** An edit comes from the form (the editor's own typing too) and never remounts the editor; any other action that changes the draft's text does. */
 export function instructionsReducer(s: State, a: Action): State {
-  const n = step(s, a);
+  const n = withLastRead(s, step(s, a));
   if (a.type === "edit" || n.draft === null || n.draft.body === s.draft?.body) return n;
   return { ...n, textRev: s.textRev + 1 };
 }

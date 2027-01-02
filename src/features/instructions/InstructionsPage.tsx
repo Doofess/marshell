@@ -19,6 +19,10 @@ export type InstructionsPageProps = {
   draft: Draft | null;
   /** The line that says the open doc's file is gone (`goneLine`). */
   gone?: string | null;
+  /** Why the open doc's folder can't be read (`unreadLine`). */
+  unread?: string | null;
+  /** Why the last preview or apply was refused. */
+  refused?: string | null;
   errors: FormErrors;
   busy: boolean;
   status: { text: string; undo?: () => void } | null;
@@ -40,11 +44,14 @@ export type InstructionsPageProps = {
 
 /**
  * The Instructions page: the docs on the left, the open doc on the right, and a bar over both when copies are out of date or
- * were changed outside StackADE. It only draws; the parent owns the data and every handler.
+ * were changed outside StackADE, or a change was refused. It only draws; the parent owns the data and every handler.
  */
 export function InstructionsPage(p: InstructionsPageProps) {
   const title = useId();
+  const refused = p.refused ?? null;
   const bar = p.view === null ? null : barText(p.view.out_of_date, p.view.changed_outside);
+  // With no folder that can be read there is no doc to pick and none to start.
+  const readable = p.view?.user_note === undefined || (p.project !== null && p.view.project_note === undefined);
   const doc = p.open === null ? undefined : [...(p.view?.user_docs ?? []), ...(p.view?.project_docs ?? [])].find((d) => d.doc.scope === p.open!.scope && d.doc.name.toLowerCase() === p.open!.name.toLowerCase());
   return (
     <section className="instructions" aria-labelledby={title}>
@@ -61,8 +68,9 @@ export function InstructionsPage(p: InstructionsPageProps) {
           </button>
         </div>
       </header>
-      {(p.status !== null || bar !== null) && (
+      {(refused !== null || p.status !== null || bar !== null) && (
         <div className="instructions__bar">
+          {refused !== null && <p className="instructions__bar-text">{refused}</p>}
           {p.status !== null && (
             <p className="instructions__bar-text">
               {p.status.text}
@@ -87,9 +95,9 @@ export function InstructionsPage(p: InstructionsPageProps) {
         <DocList view={p.view} projects={p.projects} project={p.project} open={p.open} onPickProject={p.onPickProject} onOpen={p.onOpen} onNew={p.onNew} />
         <div className="instructions__main">
           {p.draft === null ? (
-            <p className="instructions__empty">Pick a doc, or start a new one.</p>
+            readable && <p className="instructions__empty">Pick a doc, or start a new one.</p>
           ) : (
-            <DocForm textRev={p.textRev} draft={p.draft} docError={doc?.doc.error} gone={p.gone} rows={doc?.rows ?? []} errors={p.errors} busy={p.busy} prefs={p.prefs} appChord={p.appChord} editorRef={p.editorRef} onDraft={p.onDraft} onSave={p.onSave} onDelete={p.onDelete} onCopyFix={p.onCopyFix} />
+            <DocForm textRev={p.textRev} draft={p.draft} docError={doc?.doc.error} gone={p.gone} unread={p.unread} rows={doc?.rows ?? []} errors={p.errors} busy={p.busy} prefs={p.prefs} appChord={p.appChord} editorRef={p.editorRef} onDraft={p.onDraft} onSave={p.onSave} onDelete={p.onDelete} onCopyFix={p.onCopyFix} />
           )}
         </div>
       </div>

@@ -21,8 +21,8 @@ export const hooks = {
       if (!Object.is(value, s.value)) { s.value = value; host.dirty = true; }
     }];
   },
-  useReducer(reducer: (state: any, action: any) => any, initial: any) {
-    const [value, set] = hooks.useState(initial);
+  useReducer(reducer: (state: any, action: any) => any, initial: any, init?: (initial: any) => any) {
+    const [value, set] = hooks.useState(init ? () => init(initial) : initial);
     return [value, (action: any) => set((state: any) => reducer(state, action))];
   },
   useRef(initial: any) {
