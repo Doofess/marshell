@@ -1,41 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { focusOwnerOf, ownerKeyOf, ownerPageKey, PANE_AREA, paneOwner, renamed, SESSION_AREA, SHELL_DELIVERY, SHELL_PANEL_AREA } from "./paneOwner";
-
-const within = (...areas: string[]) => ({ closest: (s: string) => (areas.some((a) => s === a) ? ({} as Element) : null) });
+import { ownerKeyOf, ownerPageKey, paneOwner, renamed, SHELL_DELIVERY } from "./paneOwner";
 
 describe("paneOwner", () => {
-  it("no session gives the shell", () => {
-    expect(paneOwner({ pref: "session", focusedId: undefined, shellShown: false, panelTabId: "t9" })).toEqual({ key: "shell", tabId: "t9", shell: true });
+  it("no tab open gives the shell", () => {
+    expect(paneOwner({ focusedId: undefined, panelTabId: "t9" })).toEqual({ key: "shell", tabId: "t9", shell: true });
   });
-  it("focus in the panel on screen gives the shell", () => {
-    expect(paneOwner({ pref: "shell", focusedId: "s1", shellShown: true, panelTabId: "t9" })).toEqual({ key: "shell", tabId: "t9", shell: true });
-  });
-  it("a panel off screen gives the session", () => {
-    expect(paneOwner({ pref: "shell", focusedId: "s1", shellShown: false, panelTabId: "t9" })).toEqual({ key: "s1", tabId: "s1", shell: false });
+  it("a selected tab owns the pane, the panel's shell there or not", () => {
+    expect(paneOwner({ focusedId: "s1", panelTabId: "t9" })).toEqual({ key: "s1", tabId: "s1", shell: false });
+    expect(paneOwner({ focusedId: "s2", panelTabId: undefined })).toEqual({ key: "s2", tabId: "s2", shell: false });
   });
   it("a shell not there yet has no tab id", () => {
-    expect(paneOwner({ pref: "session", focusedId: undefined, shellShown: false, panelTabId: undefined }).tabId).toBeNull();
-  });
-});
-
-describe("focusOwnerOf", () => {
-  it("the shell panel is the shell", () => {
-    expect(focusOwnerOf(within(SHELL_PANEL_AREA, SESSION_AREA))).toBe("shell");
-  });
-  it("a session's terminal is the session", () => {
-    expect(focusOwnerOf(within(SESSION_AREA))).toBe("session");
-  });
-  it("a sidebar row is the session", () => {
-    expect(focusOwnerOf(within(SESSION_AREA))).toBe("session");
-  });
-  it("the pane leaves it", () => {
-    expect(focusOwnerOf(within(PANE_AREA, SESSION_AREA))).toBeNull();
-  });
-  it("the title bar leaves it", () => {
-    expect(focusOwnerOf(within())).toBeNull();
-  });
-  it("nothing focused leaves it", () => {
-    expect(focusOwnerOf(null)).toBeNull();
+    expect(paneOwner({ focusedId: undefined, panelTabId: undefined }).tabId).toBeNull();
   });
 });
 

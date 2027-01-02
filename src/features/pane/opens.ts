@@ -9,8 +9,11 @@ import { panelOfPath, type PanelId } from "./panels";
 
 /** What the window knows when a frame of requests arrives. */
 export type OpensContext = {
-  /** The pane owner a core tab id belongs to (its key and project; the recent-file list is kept by project), or null for none. */
-  owner(tabId: string): { key: string; project: string } | null;
+  /**
+   * The pane owner a core tab id belongs to (its key and project; the recent-file list is kept by project), or null for none.
+   * "no-pane" for a terminal that has no side pane now: the Sidebar Shell while a tab is selected.
+   */
+  owner(tabId: string): { key: string; project: string } | "no-pane" | null;
   /** The owner key on screen. */
   shown: string | null;
   /** The panels in front of the person, for the session `shown`. */
@@ -32,6 +35,8 @@ export type TakenOpens = {
   news: { session: string; panel: PanelId }[];
   /** The sessions where an open a hook asked for met the 32-tab limit, each once. */
   full: string[];
+  /** A request came from a terminal with no side pane ("no-pane"), and was refused. */
+  noPane: boolean;
 };
 
 /**
@@ -45,6 +50,7 @@ export function takeOpens(view: PaneView, opens: readonly PaneOpen[], seen: Read
   const said: string[] = [];
   const news: { session: string; panel: PanelId }[] = [];
   const full: string[] = [];
+  let noPane = false;
   let now = view;
   const answer = (id: number, refused: PaneOpenDone["refused"]) => done.push({ id, refused });
 
@@ -53,6 +59,12 @@ export function takeOpens(view: PaneView, opens: readonly PaneOpen[], seen: Read
     const session = ctx.owner(open.tab_id);
     if (!session) {
       answer(open.id, "session");
+      continue;
+    }
+    if (session === "no-pane") {
+      // The core has no code for this yet: "session" would make the command say the shell has closed (#491 decision 6).
+      answer(open.id, "address");
+      noPane = true;
       continue;
     }
     let target = open.target;
@@ -89,7 +101,7 @@ export function takeOpens(view: PaneView, opens: readonly PaneOpen[], seen: Read
     said.push(open.by === "shell" ? openedText(title, panel) : openedByText(agentLabel(open.by), title, panel));
     if (!onScreen && !news.some((n) => n.session === session.key && n.panel === panel)) news.push({ session: session.key, panel });
   }
-  return { view: now, actions, done, said, news, full };
+  return { view: now, actions, done, said, news, full, noPane };
 }
 
 /**

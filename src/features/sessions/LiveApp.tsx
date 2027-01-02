@@ -103,13 +103,13 @@ import { browser, pageKey } from "../browser/browserApi";
 import type { UrlBarHandle } from "../browser/UrlBar";
 import { useBrowserPages } from "../browser/useBrowserPages";
 import { askedFrom, focusPane, panelOfElement } from "../pane/focusPane";
-import { closeAsk as tabCloseAsk, tabLimitText, FOLDER_REFUSED, NO_SESSION_TO_OPEN, PANE_NOT_WITH_HISTORY, closeNothingText, noTabText, PAGE_REFUSED, paneToggleOutcome, closeTabOutcome, commandPanel, firstWith, hideFocus, landingPanel, panelButtonsFor, panelOrder, unseenPanels, panelHiddenText, panelToggleOutcome, shouldPin, closedText, coverText, movedText, openCheck, openedText, pageOpenCheck, pageOpenedText, leavePaneOutcome, besideAgainText, handsToSession, keyboardLost, releaseOutcome, receiptWithPaneHidden, paneHiddenText, paneTabFocus, paneTabOutcome, recentProjectOf } from "../pane/paneCommands";
+import { closeAsk as tabCloseAsk, tabLimitText, FOLDER_REFUSED, NO_SESSION_TO_OPEN, PANE_NOT_WITH_HISTORY, closeNothingText, noTabText, PAGE_REFUSED, paneToggleOutcome, closeTabOutcome, commandPanel, firstWith, hideFocus, landingPanel, panelButtonsFor, panelOrder, unseenPanels, panelHiddenText, panelToggleOutcome, shouldPin, closedText, coverText, movedText, openCheck, openedText, pageOpenCheck, pageOpenedText, leavePaneOutcome, besideAgainText, keyboardLost, releaseOutcome, receiptWithPaneHidden, paneHiddenText, paneTabFocus, paneTabOutcome, recentProjectOf, SHELL_NO_PANE } from "../pane/paneCommands";
 import { isPanelId, onScreen, PANEL_COMMAND, PANEL_LABEL, panelOf, panelOfPath, panelTabs, activeIn, stackOf, stackPanels, type PanelId } from "../pane/panels";
 import { viewportOf, viewportRows, viewportChoice, viewportSaid, type ViewportId } from "../browser/viewport";
 import { activeTab, currentEntry, isBrowserTab, paneReducer, previewTab, recentCandidates, recentFor, tabTitles, tabsOf, type OpenTarget, type PaneAction } from "../pane/paneState";
 import { dropPlan, limitNews, takeOpens } from "../pane/opens";
 import { newsReducer } from "../pane/paneNews";
-import { focusOwnerOf, ownerKeyOf, ownerPageKey, paneOwner, renamed, SHELL_DELIVERY, SHELL_OWNER, type OwnerPref } from "../pane/paneOwner";
+import { ownerKeyOf, ownerPageKey, paneOwner, renamed, SHELL_DELIVERY, SHELL_OWNER } from "../pane/paneOwner";
 import { plusChoice, plusMenuItems } from "../pane/plusMenu";
 import { SidePane } from "../pane/SidePane";
 import { tabKind } from "../pane/tabType";
@@ -814,10 +814,8 @@ export function LiveApp() {
   // The panel is on screen: the sidebar is expanded and the person has not hidden the panel. A panel folded only for lack of room is on
   // screen too, since its header is drawn (that fold is in the layout, not in `shell_hidden`).
   const shellShown = sidebarExpanded && !view.shell_hidden;
-  // Whose tabs the pane shows: the shell panel's while focus last was in it (and it is on screen) or with no session open, else the focused
-  // session's. Only focus in a session's terminal or the sidebar, or in the panel, changes the preference (see focusOwnerOf).
-  const [ownerPref, setOwnerPref] = useState<OwnerPref>("session");
-  const owner = paneOwner({ pref: ownerPref, focusedId, shellShown, panelTabId: panelTab?.tabId });
+  // Whose tabs the pane shows: the selected tab's, whatever has the keyboard; with no tab open, the Sidebar Shell's (#491).
+  const owner = paneOwner({ focusedId, panelTabId: panelTab?.tabId });
   const ownerRef = useRef(owner);
   ownerRef.current = owner;
   const shellShownRef = useRef(shellShown);
@@ -839,11 +837,7 @@ export function LiveApp() {
   const lastTabPanel = useRef<PanelId | null>(null);
   if (panelFocus !== null && panelFocus !== "changes") lastTabPanel.current = panelFocus;
   useEffect(() => {
-    const inside = () => {
-      setPanelInDom(panelOfElement(document.activeElement));
-      const pref = focusOwnerOf(document.activeElement);
-      if (pref !== null) setOwnerPref(pref);
-    };
+    const inside = () => setPanelInDom(panelOfElement(document.activeElement));
     document.addEventListener("focusin", inside);
     document.addEventListener("focusout", inside);
     return () => {
@@ -1098,7 +1092,7 @@ export function LiveApp() {
     if (!settled || !loaded || !ep || opens.length === 0) return;
     const taken = takeOpens(viewRef.current.pane, opens, new Set(answered.current.keys()), {
       owner: (id) => {
-        if (id === panelIdRef.current) return { key: SHELL_OWNER, project: panelTab?.cwd ?? "" };
+        if (id === panelIdRef.current) return owner.shell ? { key: SHELL_OWNER, project: panelTab?.cwd ?? "" } : "no-pane";
         const r = rows.find((x) => x.id === id);
         return r ? { key: id, project: recentProjectOf(infos, id) } : null;
       },
@@ -1117,6 +1111,8 @@ export function LiveApp() {
     limitTold.current = limit.told;
     const said = limit.say.length > 0 ? [...taken.said, ...limit.say.map(tabLimitText)] : taken.said;
     if (said.length > 0) announce(said.join(" "));
+    // A toast, so it is seen as well as read.
+    if (taken.noPane) actions.notify(SHELL_NO_PANE);
     const reply = [...taken.done, ...repeat];
     if (reply.length > 0) void opensApi.done(ep, reply).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a frame is applied when it arrives; the rest is read as it stands.
@@ -1281,34 +1277,29 @@ export function LiveApp() {
   // the panel. One that is somewhere drawn stays: a sidebar row that was clicked, a sheet, the panel itself. `focusToken` is every
   // "back to the terminal" (`actions.focusTerminal`, after a launcher or a sheet closes): under an expanded panel that is the panel.
   // A terminal stays drawn, and takes the keyboard, until the layout's motion ends, so the window calls this again once the
-  // terminals are hidden (`onTerminalsCovered`).
-  const keyboardIntoExpanded = (): void => {
+  // terminals are hidden (`onTerminalsCovered`). `fromShell`: the keyboard leaves the Sidebar Shell for the panel too.
+  // Set while a reveal (`revealRef`) is under way: it ends on the tab's bar, and is about to put the panel back beside the terminal.
+  const revealing = useRef(false);
+  const keyboardIntoExpanded = (fromShell = false): void => {
     const pane = viewRef.current.pane;
     const expanded = stackOf(pane, ownerRef.current.key).expanded;
-    // History takes the pane's place: there is no panel to go into.
-    if (expanded === null || !pane.open || mainViewRef.current !== "sessions") return;
-    if (keyboardLost(document.activeElement, document.body)) focusPane(expanded);
+    // History takes the pane's place: there is no panel to go into. And in a reveal, `focusPane` would take the keyboard back from the bar.
+    if (revealing.current || expanded === null || !pane.open || mainViewRef.current !== "sessions") return;
+    if (fromShell || keyboardLost(document.activeElement, document.body)) focusPane(expanded);
   };
-  // The session's terminal asked for (`focusToken`), or another session selected, under the shell panel's expanded panel: the pane
-  // goes to the session, as it did when that terminal could take the keyboard and the focus moved the owner. The keyboard is let go
-  // first, so the session's terminal, or its own expanded panel, takes it once the session's pane is drawn.
+  // A tab's terminal asked for (`focusToken`), or another tab selected, with the keyboard in the Sidebar Shell: under the tab's
+  // expanded panel that terminal can't take it, so it goes into the panel.
   const tokenSeen = useRef(focusToken);
   const sessionSeen = useRef(focusedId);
   useEffect(() => {
     const asked = tokenSeen.current !== focusToken || sessionSeen.current !== focusedId;
     tokenSeen.current = focusToken;
     sessionSeen.current = focusedId;
-    if (asked && handsToSession({ shellOwner: ownerRef.current.shell, expanded: document.querySelector("[data-expanded]") !== null, hasSession: focusedId !== undefined })) {
-      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      setOwnerPref("session");
-      return;
-    }
-    keyboardIntoExpanded();
+    keyboardIntoExpanded(asked && !ownerRef.current.shell && shellTerminalFocused(document));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- it runs when the owner or its expansion changes, not on every focus.
   }, [owner.key, stack.expanded, view.pane.open, focusToken, focusedId]);
-  // Where the keyboard goes when the pane lets go of it: the owner's terminal. A session's terminal is the selected one; the shell
-  // panel's is its own (or, with the panel not drawn, the main area, which holds no owner). Never `actions.focusTerminal()` on the
-  // shell's path: that focus would flip the owner to the session.
+  // Where the keyboard goes when the pane lets go of it: the selected tab's terminal. With no tab open, the Sidebar Shell's (or,
+  // with the panel not drawn, the main area).
   const toOwnerTerminal = (): void => {
     if (!ownerRef.current.shell) return actions.focusTerminal();
     if (shellShownRef.current) {
@@ -1347,10 +1338,11 @@ export function LiveApp() {
         const action: PaneAction = { type: "toggle", session };
         const next = paneReducer(pane, action);
         paneDispatch(action);
-        // Shown: the keyboard goes to the panel a tab command would act on among those now on screen. Hidden: to the owner's terminal.
+        // Shown: the keyboard goes to the panel a tab command would act on among those now on screen. Hidden: to the owner's terminal,
+        // but one in the Sidebar Shell stays there.
         const into = next.open ? commandPanel(onScreen(next, session), panelFocusRef.current, lastTabPanel.current, (p) => panelTabs(next, session, p).length > 0) : null;
         if (into !== null) focusPane(into);
-        else setTimeout(toOwnerTerminal, 0);
+        else if (!shellTerminalFocused(document)) setTimeout(toOwnerTerminal, 0);
         return;
       }
       case "paneTab": {
@@ -1396,6 +1388,9 @@ export function LiveApp() {
   // Returns what it did: hid the pane, put the owner's expanded panel back beside the terminal, or only moved the keyboard. `say: false`
   // is for a caller with a line of its own to say with it (the cursor's receipt).
   const toTerminalFromPane = (say = true): "hide" | "restore" | "focus" => {
+    // Leaving the pane ends on the selected tab's terminal or bar, so a keyboard read in the Sidebar Shell is let go first. A hide
+    // would leave it there, and Esc in a browser page comes with it still read there: a page is its own webview (#843).
+    if (shellTerminalFocused(document) && document.activeElement instanceof HTMLElement) document.activeElement.blur();
     const covers = document.querySelector('[data-pane="cover"]') !== null;
     const expanded = document.querySelector("[data-expanded]") !== null;
     const outcome = leavePaneOutcome({ covers, expanded, alone, shellShown: shellShownRef.current });
@@ -1420,17 +1415,12 @@ export function LiveApp() {
   // Asked once the choice is drawn: the pane is the tab's own, and whether it covers is the window's to say (`data-pane`).
   toTerminalFromPaneRef.current = toTerminalFromPane;
   revealRef.current = (id: string) => {
+    revealing.current = true;
     pickRef.current(id);
     setTimeout(() => {
+      revealing.current = false;
       const covered = () => document.querySelector('[data-pane="cover"]') !== null;
       if (!covered()) return;
-      // Leaving the Sidebar Shell's pane ends on the shell's terminal, so the next Enter would go to the shell: the pane is the
-      // session's first. Its own pane may cover nothing, and then its terminal (or its bar) takes the keyboard.
-      if (ownerRef.current.shell) {
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-        flushSync(() => setOwnerPref("session"));
-        if (!covered()) return actions.focusTerminal();
-      }
       toTerminalFromPaneRef.current();
     }, 0);
   };
@@ -1745,7 +1735,6 @@ export function LiveApp() {
     paneDispatch({ type: "handOver", from: SHELL_OWNER, to: id });
     newsDispatch({ type: "rename", from: SHELL_OWNER, to: id });
     limitTold.current = renamed(limitTold.current, SHELL_OWNER, id);
-    setOwnerPref("session");
     shellDispatch(step);
     pick(id);
   }, [shell, endpoint, infos, shellPanel, pick, paneDispatch]);
@@ -1764,9 +1753,17 @@ export function LiveApp() {
     },
     [endpoint, announce],
   );
+  // The Sidebar Shell has a side pane only while no tab is open (#491). Without one its web links open in the system browser and
+  // its file paths aren't links, so nothing opens out of sight.
+  const shellHasPane = owner.shell;
   const shellTerminal = useMemo(
-    () => (panelTab && endpoint ? <TerminalView key={panelTab.tabId} endpoint={endpoint} tabId={panelTab.tabId} generation={panelTab.generation} autoFocus={false} theme={themeFor(undefined)} font={terminalFont} onImagePaste={(image) => void addImage(panelTab.tabId, image)} onExited={() => shellExited(panelTab.tabId)} announce={announce} /> : null),
-    [endpoint, panelTab, themeFor, terminalFont, shellExited, announce],
+    () =>
+      panelTab && endpoint ? (
+        <PagePaneContext.Provider value={shellHasPane && browserTabs(os) ? pageOpener : null}>
+          <TerminalView key={panelTab.tabId} endpoint={endpoint} tabId={panelTab.tabId} generation={panelTab.generation} autoFocus={false} theme={themeFor(undefined)} font={terminalFont} onImagePaste={(image) => void addImage(panelTab.tabId, image)} onExited={() => shellExited(panelTab.tabId)} announce={announce} pathLinks={shellHasPane} />
+        </PagePaneContext.Provider>
+      ) : null,
+    [endpoint, panelTab, themeFor, terminalFont, shellExited, announce, shellHasPane, os, pageOpener],
   );
 
   // The app's shortcuts work from anywhere, the terminal included; the terminal lets these keys through (TerminalView).
