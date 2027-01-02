@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountHook } from "../../test/hooks";
 import type { PaneEntry } from "../../generated/PaneEntry";
+import { AUTO_SAVE_MS } from "./autoSave";
 import type { DocState } from "./editorDoc";
 import { draftAsked, handOverForQuit } from "./quitSave";
 import { TextTab, type TextTabCommands } from "./TextTab";
@@ -22,13 +23,15 @@ const core = vi.hoisted(() => ({
   /** How many of the next draft puts the core refuses. */
   refusePuts: 0,
   drafts: [] as Array<{ text: string; base_text: string; base_hash: string | null }>,
+  /** The draft a tab finds as it opens. */
+  draft: null as { text: string; base_text: string; base_hash: string | null } | null,
   answer<T>(kind: string, value: T): Promise<T> {
     if (!this.held.has(kind)) return Promise.resolve(value);
     return new Promise<T>((resolve) => this.waiting.push({ kind, answer: () => resolve(value) }));
   },
 }));
 vi.mock("./editorApi", () => ({
-  getDraft: async () => null,
+  getDraft: async () => core.draft,
   putDraft: (d: { text: string; base_text: string; base_hash: string | null }) => {
     core.log.push(`put ${d.text}`);
     core.drafts.push(d);
@@ -71,9 +74,10 @@ async function openTab(o: { autoSave?: boolean } = {}) {
   const commands = { current: null as TextTabCommands | null };
   const entry = { path: "C:\\w\\a.txt", view: "source", line: null, col: null } as PaneEntry;
   let file = { phase: "text" as const, text: "one", hash: "h0", encoding: "utf-8" as const, eol: "lf" as const, readOnly: null };
+  let active = true;
   const noop = () => {};
   const h = mountHook(() =>
-    TextTab({ entry, file, kind: "text", active: true, os: "windows", onDirty: noop, commands, announce: noop, refetch: noop, onLink: noop, onKey: noop, onSource: noop, autoSave: o.autoSave }),
+    TextTab({ entry, file, kind: "text", active, os: "windows", onDirty: noop, commands, announce: noop, refetch: noop, onLink: noop, onKey: noop, onSource: noop, autoSave: o.autoSave }),
   );
   await settle();
   h.flush();
@@ -97,6 +101,21 @@ async function openTab(o: { autoSave?: boolean } = {}) {
       h.flush();
     },
     discard: () => commands.current!.discard(),
+    /** Another tab is selected. */
+    switchAway: () => {
+      active = false;
+      h.rerender();
+    },
+    /** The window is about to show another session. */
+    leaveSession: () => {
+      commands.current!.autoSave();
+      h.flush();
+    },
+    /** The window loses focus. */
+    blur: () => {
+      for (const heard of listeners.get("blur") ?? []) heard();
+      h.flush();
+    },
     /** The next read of the file comes in. */
     read: (text: string, hash: string) => {
       file = { ...file, text, hash };
@@ -124,7 +143,10 @@ describe("a text tab hands over its unsaved edits at a quit (#782)", () => {
     core.refuseSaves = false;
     core.refusePuts = 0;
     core.drafts.length = 0;
+    core.draft = null;
     listeners.clear();
+    const kept = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) });
     const target = {
       addEventListener: (type: string, cb: () => void) => void (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(cb),
       removeEventListener: (type: string, cb: () => void) => void listeners.get(type)?.delete(cb),
@@ -504,5 +526,67 @@ describe("a text tab hands over its unsaved edits at a quit (#782)", () => {
     const answered = await quit();
     expect(core.log).toEqual(["put three"]);
     expect(answered.done).toBe(true);
+  });
+
+  /** A tab with auto save on whose save of "two" was then undone: the file holds "one" again, the editor "two". */
+  async function undoneTab() {
+    const tab = await openTab({ autoSave: true });
+    tab.type("two");
+    tab.save();
+    await settle();
+    // Drawn again, so the tab knows of the save it can undo.
+    tab.doc();
+    tab.undo();
+    await settle();
+    tab.doc();
+    core.log.length = 0;
+    return tab;
+  }
+  const saves = () => core.log.filter((line) => /^(auto )?save /.test(line));
+
+  it("after an undone save, auto save writes nothing back: not by its timer, a blur, a tab switch, another session or a quit (#847)", async () => {
+    const tab = await undoneTab();
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_MS);
+    tab.blur();
+    tab.switchAway();
+    tab.leaveSession();
+    const answered = await quit();
+    expect(saves()).toEqual([]);
+    expect(answered.done).toBe(true);
+    expect(tab.doc()).toMatchObject({ text: "two", dirty: true });
+    expect(core.drafts.at(-1)).toMatchObject({ text: "two", base_text: "one" });
+  });
+
+  it("saves again after the next edit that follows an undone save (#847)", async () => {
+    const tab = await undoneTab();
+    tab.type("three");
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_MS);
+    expect(saves()).toEqual(["auto save three over h0"]);
+  });
+
+  /** The undone tab goes, and another opens on the draft it left: another session and back, or StackADE's next start. */
+  async function drawnAgain(before: (draft: NonNullable<typeof core.draft>) => NonNullable<typeof core.draft> = (d) => d) {
+    const first = await undoneTab();
+    await quit();
+    first.close();
+    await settle();
+    core.draft = before(core.drafts.at(-1)!);
+    const again = await openTab({ autoSave: true });
+    core.log.length = 0;
+    return again;
+  }
+
+  it("still waits in a tab drawn again from its draft (#847)", async () => {
+    const tab = await drawnAgain();
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_MS);
+    tab.blur();
+    expect(saves()).toEqual([]);
+    expect(tab.doc()).toMatchObject({ text: "two", dirty: true });
+  });
+
+  it("saves a draft that holds other text than the one undone, as before (#847)", async () => {
+    await drawnAgain((draft) => ({ ...draft, text: "other" }));
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_MS);
+    expect(saves()).toEqual(["auto save other over h0"]);
   });
 });

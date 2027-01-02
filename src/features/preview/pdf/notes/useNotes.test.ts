@@ -83,7 +83,7 @@ describe("notesEscape", () => {
 });
 
 /** A runner with fakes for the editor and the core, and a log of what reached them in order. */
-function rig(o: { log?: string[]; draft?:{ bytes: ArrayBuffer; baseHash: string | null; editedMs: number } | null; editing?: () => boolean; escape?: () => boolean; save?: (path: string, expect: string | null) => SaveResult | Promise<SaveResult>; failSerializes?: number; readOnly?: () => boolean; now?: () => number; unsave?: () => Promise<UnsaveResult>; putting?: () => Promise<void>; dropping?: () => Promise<void>; refusePuts?: number } = {}) {
+function rig(o: { log?: string[]; keepComment?: () => boolean; draft?:{ bytes: ArrayBuffer; baseHash: string | null; editedMs: number } | null;editing?: () => boolean; escape?: () => boolean; save?: (path: string, expect: string | null) => SaveResult | Promise<SaveResult>; failSerializes?: number; readOnly?: () => boolean; now?: () => number; unsave?: () => Promise<UnsaveResult>; putting?: () => Promise<void>; dropping?: () => Promise<void>; refusePuts?: number } = {}) {
   // Two tabs on one file share it, for the order their requests reach the core in.
   const log = o.log ?? [];
   let next: ((b: Uint8Array) => void) | null = null;
@@ -131,7 +131,7 @@ function rig(o: { log?: string[]; draft?:{ bytes: ArrayBuffer; baseHash: string 
   };
   const r = createNotesRunner(
     { hash: "h1", bytes: new ArrayBuffer(1) },
-    { path: "C:\\w\\a.pdf", name: "a.pdf", editor: () => (present ? editor : null), load: (bytes, dirty) => void loads.push({ bytes, dirty }), announce: (t) => void said.push(t), openCopy: (p) => void opened.push(p), api, now: o.now ?? (() => 5), readOnly: o.readOnly },
+    { path: "C:\\w\\a.pdf", name: "a.pdf", editor: () => (present ? editor : null), load: (bytes, dirty) => void loads.push({ bytes, dirty }), announce: (t) => void said.push(t), openCopy: (p) => void opened.push(p), api, now: o.now ?? (() => 5), readOnly: o.readOnly, keepComment: o.keepComment },
   );
   // `dropEditor`: the view lets go of the editor right after it calls `unload` (PdfView's cleanup).
   return { r, log, loads, said, opened, hold: () => (held = true), release: (b: Uint8Array) => next?.(b), dropEditor: () => (present = false) };
@@ -1147,5 +1147,87 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     expect((await quit()).done).toBe(true);
     expect((await quit()).done).toBe(true);
     expect(t.log).toEqual(["serialize", "serialize", "serialize", "serialize", "put [7] h1 5"]);
+  });
+});
+
+describe("a comment being typed when another file is to be shown (#847)", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** A runner whose view has a popup with text typed in it: ending it puts the comment on a note, as Done does. */
+  function typing() {
+    let open = true;
+    let kept = 0;
+    const t: ReturnType<typeof rig> = rig({
+      keepComment: () => {
+        if (!open) return false;
+        open = false;
+        kept++;
+        t.r.dispatch({ type: "edited" });
+        return true;
+      },
+    });
+    return { ...t, kept: () => kept, reopen: () => (open = true) };
+  }
+
+  it("is kept first, so a file that changed on disk raises the bar instead of loading over it", async () => {
+    const t = typing();
+    t.r.disk("h9", new ArrayBuffer(2));
+    expect(t.kept()).toBe(1);
+    expect(t.loads).toEqual([]);
+    expect(t.r.state()).toMatchObject({ dirty: true, base: { hash: "h1" }, conflict: { hash: "h9" } });
+    // Its draft rests on the file the note is on, not on the newer one.
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(t.log).toContain("put [7] h1 5");
+  });
+
+  it("is left open by a read of the same file", () => {
+    const t = typing();
+    t.r.disk("h1", new ArrayBuffer(1));
+    expect(t.kept()).toBe(0);
+  });
+
+  it("goes with the other notes when the person reloads the file from the bar", async () => {
+    const t = typing();
+    t.r.disk("h9", new ArrayBuffer(2));
+    t.reopen();
+    t.r.dispatch({ type: "reload" });
+    expect(t.kept()).toBe(2);
+    expect(t.loads).toHaveLength(1);
+    expect(t.r.state()).toMatchObject({ dirty: false, conflict: null, base: { hash: "h9" } });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(t.log.filter((line) => line.startsWith("put"))).toEqual([]);
+  });
+
+  it("is ended by Don't save, so its going later brings no draft back", async () => {
+    const t = typing();
+    t.r.discard();
+    expect(t.kept()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(t.log.filter((line) => line.startsWith("put"))).toEqual([]);
+  });
+});
+
+// PDF notes have no auto save, so this holds as it stands: nothing but Ctrl+S may write the notes back (#847).
+describe("after an undo of a save of PDF notes (#847)", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("losing the focus and a quit keep the notes as a draft and save nothing", async () => {
+    const t = rig();
+    await t.r.open();
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    await vi.advanceTimersByTimeAsync(0);
+    t.r.dispatch({ type: "unsave" });
+    await vi.advanceTimersByTimeAsync(0);
+    const from = t.log.length;
+    t.r.flush();
+    await handOverForQuit();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(t.log.slice(from).filter((line) => line.startsWith("save "))).toEqual([]);
+    expect(t.log.some((line) => line.startsWith("put [7] h1"))).toBe(true);
+    expect(t.r.state().dirty).toBe(true);
+    t.r.close();
   });
 });

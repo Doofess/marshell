@@ -7,9 +7,13 @@ import { start, step, type Disk, type DocEvent, type DocState, type Effect } fro
 import { dropDraft, getDraft, mergeTexts, putDraft, saveFile, unsaveFile } from "./editorApi";
 import { draftAsked, draftPutByOtherSince, fileKey, onQuit, underWayUntil, type HandOver } from "./quitSave";
 import { encodeFile, type Encoding, type Eol } from "./textFile";
+import { holdUndone, isUndone } from "./undoneTexts";
 
 /** A draft is written this long after the last key. */
 export const DRAFT_MS = 400;
+
+/** The unsaved text that auto save leaves alone after an Undo save, or null: nothing waits. */
+const waits = (s: DocState) => (s.undone && s.dirty ? s.text : null);
 
 /** What the editor reads a file's text as: `\n` between lines, whatever the file uses. */
 export const lf = (text: string) => text.replace(/\r\n|\r/g, "\n");
@@ -389,8 +393,11 @@ export function useEditorFile(
   const discarded = useRef(false);
   const dispatch = useCallback((e: DocEvent) => {
     const d = deps.current;
-    const out = step(docRef.current, e, d.name);
+    const was = docRef.current;
+    const out = step(was, e, d.name);
     docRef.current = out.state;
+    // Kept beyond this tab: a late answer to an undo counts too, and a merge changes the text that waits.
+    if (waits(out.state) !== waits(was)) holdUndone(d.path, waits(out.state));
     setDoc(out.state);
     saver.current?.observe(out.state);
     if (e.type === "edited") discarded.current = false;
@@ -446,7 +453,7 @@ export function useEditorFile(
         // A file that is gone is written again the way its draft says it was stored.
         if (latest.current.phase !== "text" && found.draft) format.current = formatOf(found.draft);
         phase.current = "open";
-        dispatch({ type: "opened", disk: found.disk, draft: found.draft });
+        dispatch({ type: "opened", disk: found.disk, draft: found.draft, undone: found.draft !== null && isUndone(path, found.draft.text) });
         setReady(true);
       });
     } else if (phase.current === "open") {

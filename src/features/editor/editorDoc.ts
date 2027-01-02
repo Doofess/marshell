@@ -27,6 +27,8 @@ export type DocState = {
   saving: boolean;
   /** The save Undo can take back: its snapshot, the file it wrote, and `before`, the text the file held. */
   lastSave: { snapshot: string; hash: string; before?: string } | null;
+  /** A save was undone and the person has made no edit since: no auto save writes the text back (#847). */
+  undone: boolean;
   marks: number[];
   line: string | null;
   undoOffered: boolean;
@@ -41,7 +43,8 @@ export type DocState = {
 };
 
 export type DocEvent =
-  | { type: "opened"; disk: Disk; draft: Draft | null }
+  /** `undone`: the draft's text is one the person took back out with Undo save, and has not edited since. */
+  | { type: "opened"; disk: Disk; draft: Draft | null; undone?: boolean }
   | { type: "edited"; text: string }
   | { type: "disk"; disk: Disk }
   | { type: "gone" }
@@ -87,6 +90,7 @@ export const start: DocState = {
   deleted: false,
   saving: false,
   lastSave: null,
+  undone: false,
   marks: [],
   line: null,
   undoOffered: false,
@@ -122,10 +126,12 @@ function edit(s: DocState, text: string): DocState {
   return { ...s, text, dirty: text !== s.base.text || s.conflict !== null };
 }
 
-function opened(disk: Disk, draft: Draft | null): Out {
+function opened(disk: Disk, draft: Draft | null, undone: boolean): Out {
   const fresh: DocState = { ...start, marks: [], deleted: disk.hash === null };
   if (draft === null) return unchanged({ ...fresh, text: disk.text, base: disk });
   if (draft.text === disk.text) return { state: { ...fresh, text: disk.text, base: disk }, effects: [{ type: "dropDraft" }] };
+  // From here on the draft's text shows, unsaved.
+  fresh.undone = undone;
   if (disk.hash === null) {
     // The file is gone: the draft's text stays, and a save makes the file again.
     return unchanged({ ...fresh, text: draft.text, base: NO_FILE, dirty: draft.text !== "" });
@@ -153,7 +159,7 @@ const mergingLine = (name: string) => `Merging ${name}…`;
 function edited(s: DocState, text: string, name: string): Out {
   // The status line spoke of the text as it was ("Saved a.txt."), so it goes with the first change. A merge that runs is still
   // running: its answer will replace what is typed now, so the line keeps saying so.
-  const next = { ...edit(afterMerge(s, text), text), marks: [], undoOffered: false, line: s.merging ? mergingLine(name) : null };
+  const next = { ...edit(afterMerge(s, text), text), marks: [], undone: false, undoOffered: false, line: s.merging ? mergingLine(name) : null };
   return { state: next, effects: [draftEffect(next.dirty)] };
 }
 
@@ -265,8 +271,8 @@ function save(s: DocState, name: string, auto: boolean): Out {
   }
   if (auto) {
     // The bar already says the file changed, so an auto save stops there without a word. It never makes a file that is gone either:
-    // that is Ctrl+S's, as the notice says.
-    if (s.conflict !== null || !s.dirty || s.base.hash === null) return unchanged(s);
+    // that is Ctrl+S's, as the notice says. Nor does it put back what the person just took out with Undo save.
+    if (s.conflict !== null || !s.dirty || s.base.hash === null || s.undone) return unchanged(s);
     return { state: { ...s, saving: true, sent: s.text, sentAuto: true }, effects: [{ type: "save", expect: s.base.hash, auto: true }] };
   }
   // The bar is up: nothing is written until it is answered, and the person who pressed the key is told so.
@@ -288,6 +294,8 @@ function saved(s: DocState, hash: string, snapshot: string | null, name: string)
     sent: null,
     sentAuto: false,
     dirty,
+    // The person asked for this save (no auto save runs while `undone`), so what they took out is in the file by their word.
+    undone: false,
     lastSave: snapshot === null || s.sentAuto ? null : { snapshot, hash, before: s.base.text },
     undoOffered: snapshot !== null && !s.sentAuto,
     replaced: s.base.hash === hash ? null : { hash: s.base.hash },
@@ -336,7 +344,7 @@ function apply(s: DocState, e: DocEvent, name: string): Out {
   }
   switch (e.type) {
     case "opened":
-      return opened(e.disk, e.draft);
+      return opened(e.disk, e.draft, e.undone === true);
     case "edited":
       return edited(s, e.text, name);
     case "disk":
@@ -374,7 +382,7 @@ function apply(s: DocState, e: DocEvent, name: string): Out {
       const base = { text: s.lastSave?.before ?? s.base.text, hash: e.hash };
       const dirty = s.text !== base.text || s.conflict !== null;
       return said(
-        { ...s, saving: false, lastSave: null, undoOffered: false, base, dirty, replaced: s.base.hash === e.hash ? null : { hash: s.base.hash } },
+        { ...s, saving: false, lastSave: null, undone: true, undoOffered: false, base, dirty, replaced: s.base.hash === e.hash ? null : { hash: s.base.hash } },
         `${name} is back as it was before the save.`,
         { type: "refetch" },
         draftEffect(dirty),

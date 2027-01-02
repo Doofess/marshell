@@ -51,6 +51,8 @@ export type NotesRunnerDeps = {
   name: string;
   /** The tab's note editor, while there is one. */
   editor: () => Pick<NotesEditor, "save" | "markSaved" | "editing" | "escape"> | null;
+  /** Ends a comment being typed in the popup, as Done does. True when it put one on its note. */
+  keepComment?: () => boolean;
   /** The document to show now: a draft's bytes, or the file's after a reload. */
   load: (bytes: ArrayBuffer, dirty: boolean) => void;
   announce: (text: string) => void;
@@ -335,7 +337,10 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
       edits++;
     }
     const wasSaving = state.saving;
-    const out = notesReducer(state, e, d.name);
+    let out = notesReducer(state, e, d.name);
+    // Another document is about to be shown, which would take a comment being typed with it: the comment is kept first (#847).
+    // A read of the disk then finds unsaved notes and raises the bar; the person's own Reload drops it with the rest.
+    if (out.effects.some((effect) => effect.type === "load") && d.keepComment?.()) out = notesReducer(state, e, d.name);
     state = out.state;
     if (wasSaving && !state.saving) {
       answeredInTime?.();
@@ -410,6 +415,8 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
       return saver.save();
     },
     discard() {
+      // A comment being typed goes with the rest: ended now, its popup brings nothing back when the tab goes (#847).
+      d.keepComment?.();
       discarded = true;
       stopTimer();
       owed = false;
@@ -448,6 +455,8 @@ export type Notes = {
   runner: NotesRunner;
   /** Where the view keeps its note editor, which the runner serializes with. */
   editor: RefObject<NotesEditor | null>;
+  /** Where the comment popup puts its way to end itself keeping what was typed (`CommentPopup`'s `keep`). */
+  comment: RefObject<(() => boolean) | null>;
 };
 
 /** A PDF tab's notes: the runner for its file, the document to show, and the save commands. One per file (the view is keyed by path). */
@@ -455,6 +464,9 @@ export function useNotes(o: NotesOptions): Notes {
   const latest = useRef(o);
   latest.current = o;
   const editor = useRef<NotesEditor | null>(null);
+  const comment = useRef<(() => boolean) | null>(null);
+  // What the window was last told of unsaved notes, null before the draft has been looked for.
+  const saidDirty = useRef<boolean | null>(null);
   const version = useRef(0);
   const [shown, setShown] = useState<Notes["shown"]>(null);
   const [runner] = useState(() =>
@@ -464,6 +476,7 @@ export function useNotes(o: NotesOptions): Notes {
         path: o.path,
         name: o.name,
         editor: () => editor.current,
+        keepComment: () => comment.current?.() === true,
         load: (bytes) => setShown({ bytes, version: ++version.current }),
         announce: (text) => latest.current.announce?.(text),
         openCopy: (path) => latest.current.openCopy(path),
@@ -481,9 +494,16 @@ export function useNotes(o: NotesOptions): Notes {
     });
     return () => {
       live = false;
+      // A comment kept as the tab goes makes its notes unsaved with nothing left to draw it: the window is told here (#847).
+      if (saidDirty.current === false && unsavedNotes(runner.state())) latest.current.onDirty?.(latest.current.path, true);
       runner.close();
     };
   }, [runner]);
+
+  // A file turned read-only takes the note editor off while nothing is unsaved: a comment being typed is kept first (#847).
+  useEffect(() => {
+    if (o.readOnly && !unsavedNotes(runner.state())) comment.current?.();
+  }, [o.readOnly, runner]);
 
   // Each new read of the file; the first is the one the runner started from.
   useEffect(() => {
@@ -504,7 +524,6 @@ export function useNotes(o: NotesOptions): Notes {
 
   // The dot, said once the draft has been looked for, as a text tab says it once its document opens. It stays while a save
   // is in flight, so a tab closed then is asked about.
-  const saidDirty = useRef<boolean | null>(null);
   const ready = shown !== null;
   const unsaved = unsavedNotes(state);
   useEffect(() => {
@@ -533,5 +552,5 @@ export function useNotes(o: NotesOptions): Notes {
     [runner, hidden],
   );
 
-  return { shown, state, runner, editor };
+  return { shown, state, runner, editor, comment };
 }
