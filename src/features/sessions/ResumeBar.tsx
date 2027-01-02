@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { focusOnChange, focusOnUnblock } from "../terminal/terminalFocus";
+import { focusOnChange, focusOnShow, focusOnUnblock, type FocusRun } from "../terminal/terminalFocus";
+import { shellTerminalFocused } from "./shellPanelFocus";
 import { focusedPage } from "../browser/pageStore";
 import { BYPASS_ACK_TEXT } from "../../lib/adminCopy";
 import type { ResumeStart } from "../../generated/ResumeStart";
@@ -96,8 +97,13 @@ export function ResumeBar({
   const blockedRef = useRef(keyboard?.blocked ?? false);
   blockedRef.current = keyboard?.blocked ?? false;
   // Going to an ended session (a number key, a click) leaves no terminal to take the keyboard: the button takes it, as a terminal would.
+  const lastRun = useRef<FocusRun | null>(null);
   useEffect(() => {
-    if (resumeTakesKeyboard(keyboard && { ...keyboard, blocked: blockedRef.current })) button.current?.focus();
+    const before = lastRun.current;
+    const run = keyboard ? { visible: keyboard.visible, asks: [keyboard.selected, keyboard.token] } : null;
+    lastRun.current = run;
+    // Only drawn again, it leaves the keys in the Sidebar Shell: an Enter meant for the shell would resume the tab (#843).
+    if (run && focusOnShow(before, run, shellTerminalFocused(document)) && resumeTakesKeyboard(keyboard && { ...keyboard, blocked: blockedRef.current })) button.current?.focus();
   }, [keyboard?.selected, keyboard?.visible, keyboard?.token]);
   // A block that lifts doesn't run the effect above: the button takes the keyboard only when the overlay left it on nothing.
   const wasBlocked = useRef(keyboard?.blocked ?? false);
