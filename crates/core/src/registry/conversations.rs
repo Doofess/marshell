@@ -31,6 +31,11 @@ pub(super) struct Held {
     /// that ran in front of the shell panel's shell as it became a tab (`conversations_carried`): the watcher hasn't
     /// read its harness there either.
     started: bool,
+    /// Its harness reported its end in the shell panel's shell, and it hasn't started again since: no command there, nor in
+    /// the tab that shell becomes, counts as running it by a guess. A tab's own reports keep that in
+    /// `Entry::ended_session`. Here it is each conversation's, since nothing names the harness in front of the panel's
+    /// shell: another one that starts there would let the guess take this one back.
+    ended_in_panel: bool,
 }
 
 /// Where a conversation runs (`Registry::runs_in`).
@@ -79,6 +84,7 @@ impl Entry {
                 let mut held = self.conversations.remove(at);
                 held.left = false;
                 held.gone = false;
+                held.ended_in_panel = false;
                 self.conversations.push(held);
             }
             None => self.keep_conversation(agent, id, false),
@@ -135,6 +141,7 @@ impl Entry {
             left,
             gone: false,
             started: false,
+            ended_in_panel: false,
         });
     }
 
@@ -145,6 +152,14 @@ impl Entry {
                 held.left = true;
                 held.started = false;
             }
+        }
+    }
+
+    /// `conversation_ended`, for the shell panel's shell, which keeps that it did (`Held::ended_in_panel`).
+    fn conversation_ended_in_panel(&mut self, agent: &str, id: Option<&str>) {
+        self.conversation_ended(agent, id);
+        for held in &mut self.conversations {
+            held.ended_in_panel |= held.agent == agent && id.is_none_or(|id| held.id == id);
         }
     }
 
@@ -173,6 +188,10 @@ impl Entry {
     /// The process that ran them is gone, or the harness the tab was launched as returned to its shell.
     pub(super) fn conversations_left(&mut self) {
         self.leave(|_, _| true);
+        // A new process of the tab may resume one that ended in the last (`claude --continue`), as with `ended_session`.
+        for held in &mut self.conversations {
+            held.ended_in_panel = false;
+        }
     }
 
     /// The harness `agent` left the front of the shell. One started at the shell's prompt never was in front.
@@ -270,6 +289,7 @@ impl Entry {
             };
             (in_front || held.started)
                 && self.ended_session.as_deref() != Some(held.id.as_str())
+                && !held.ended_in_panel
                 && !self.conversations[at + 1..]
                     .iter()
                     .any(|later| later.agent == held.agent)
@@ -368,7 +388,7 @@ impl State {
             }
             None => {
                 if let HarnessReport::Ended { agent, session_id } = report {
-                    panel.conversation_ended(agent, session_id);
+                    panel.conversation_ended_in_panel(agent, session_id);
                 }
             }
         }
@@ -980,6 +1000,96 @@ mod tests {
                 leaves(&reg, agent);
                 assert_eq!(reg.runs_in(agent, "s1", None), None, "{agent}, {way}");
             }
+        }
+    }
+
+    /// The shell panel's shell "a" runs a command in which `agent` ran conversation "s1" and said that it ended.
+    fn ended_in_a_panels_command(agent: &str) -> Registry {
+        let reg = Registry::new();
+        reg.open_panel("a", relaunch(None), "C:/work".into(), 7, || None);
+        mark(&reg, Mark::Executed);
+        starts(&reg, agent, "s1");
+        assert_eq!(reg.runs_in(agent, "s1", None), Some(RunsIn::ShellPanel), "{agent}");
+        ends(&reg, agent, "s1");
+        reg
+    }
+
+    /// The review of #662: a harness in the shell panel's shell ends its conversation while a command runs there (`wsl`
+    /// typed in PowerShell, or the next command of a WSL shell). StackADE sees no program of that command, but the
+    /// harness's own word says the conversation is over, until it starts there again.
+    #[test]
+    fn a_conversation_that_ended_in_the_shell_panel_is_free_while_a_command_runs_there() {
+        for agent in SUPPORTED {
+            let reg = ended_in_a_panels_command(agent);
+            assert_eq!(reg.runs_in(agent, "s1", None), None, "{agent}: in the same command");
+            reports(&reg, agent, "s1");
+            assert_eq!(reg.runs_in(agent, "s1", None), None, "{agent}: its late word");
+            mark(&reg, Mark::Finished(Some(0)));
+            mark(&reg, Mark::Executed);
+            assert_eq!(reg.runs_in(agent, "s1", None), None, "{agent}: in the next command");
+
+            starts(&reg, agent, "s1");
+            assert_eq!(
+                reg.runs_in(agent, "s1", None),
+                Some(RunsIn::ShellPanel),
+                "{agent}: again"
+            );
+            // Gone without a word this time: the next command may run it.
+            mark(&reg, Mark::Finished(Some(0)));
+            mark(&reg, Mark::Executed);
+            assert_eq!(
+                reg.runs_in(agent, "s1", None),
+                Some(RunsIn::ShellPanel),
+                "{agent}: by a guess"
+            );
+        }
+    }
+
+    /// The same review: another conversation that starts in the shell panel's shell, and ends there, brings back none that
+    /// ended before it.
+    #[test]
+    fn a_conversation_that_ended_in_the_shell_panel_stays_free_when_another_one_runs_there() {
+        for agent in SUPPORTED {
+            for other in SUPPORTED {
+                let case = format!("{agent}, then {other}");
+                let reg = ended_in_a_panels_command(agent);
+                starts(&reg, other, "s2");
+                assert_eq!(reg.runs_in(agent, "s1", None), None, "{case}: runs");
+                assert_eq!(reg.runs_in(other, "s2", None), Some(RunsIn::ShellPanel), "{case}");
+                ends(&reg, other, "s2");
+                assert_eq!(reg.runs_in(agent, "s1", None), None, "{case}: ended");
+                assert_eq!(reg.runs_in(other, "s2", None), None, "{case}: ended");
+            }
+        }
+    }
+
+    /// The same review: the shell becomes a tab after the end. It runs there only once it starts again, or once a new
+    /// process of the tab may have resumed it.
+    #[test]
+    fn a_conversation_that_ended_in_the_shell_panel_stays_free_in_the_tab_it_becomes() {
+        let wsl = |reg: &Registry, generation| {
+            mark(reg, Mark::Executed);
+            reg.set_read_foreground("a", generation, None, Started::Program("wsl.exe".into()));
+        };
+        for agent in SUPPORTED {
+            let moved = || {
+                let reg = ended_in_a_panels_command(agent);
+                reg.adopt("a", relaunch(None), "C:/work".into(), 7, || None);
+                assert_eq!(running(&reg), NONE, "{agent}: moved");
+                wsl(&reg, 7);
+                assert_eq!(running(&reg), NONE, "{agent}: in a command");
+                reg
+            };
+            let reg = moved();
+            starts(&reg, agent, "s1");
+            assert_eq!(running(&reg), [format!("{agent} s1")], "{agent}: again");
+
+            let reg = moved();
+            reg.mark_exited("a", 7, 0);
+            let (_, _, generation) = reg.begin_resume("a").unwrap();
+            reg.process_started("a", generation);
+            wsl(&reg, generation);
+            assert_eq!(running(&reg), [format!("{agent} s1")], "{agent}: a new process");
         }
     }
 

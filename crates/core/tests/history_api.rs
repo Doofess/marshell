@@ -1171,7 +1171,7 @@ async fn a_conversation_that_runs_in_the_sidebar_shell_is_refused() {
         selected_tab: None,
     };
     for agent in ["claude", "codex"] {
-        for left_by in ["its end", "the prompt"] {
+        for left_by in ["its end", "its end in a command", "the prompt"] {
             let case = format!("{agent}, left by {left_by}");
             let env = env_with(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), waiter());
             let name = match agent {
@@ -1184,6 +1184,11 @@ async fn a_conversation_that_runs_in_the_sidebar_shell_is_refused() {
             let (status, text) = call(&env.app, req("POST", "/v1/shell-panel", Some(body))).await;
             assert_eq!(status, StatusCode::OK, "{case}: {text}");
             let panel = tab_of(&text);
+            if left_by == "its end in a command" {
+                // `wsl` typed in PowerShell, in which the harness runs and ends: no prompt of the shell comes after it.
+                let executed = stackade_core::pty::Mark::Executed;
+                env.state.registry().mark(panel.as_str(), executed, &away);
+            }
             hook(&env, &panel, agent, "SessionStart", ID, &transcript).await;
 
             let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
@@ -1210,7 +1215,7 @@ async fn a_conversation_that_runs_in_the_sidebar_shell_is_refused() {
             );
 
             match left_by {
-                "its end" => hook(&env, &panel, agent, "SessionEnd", ID, &transcript).await,
+                "its end" | "its end in a command" => hook(&env, &panel, agent, "SessionEnd", ID, &transcript).await,
                 _ => env
                     .state
                     .registry()
