@@ -128,6 +128,8 @@ type Props = {
   onOtherProcess?: (generation: number) => void;
   /** Says through the window's announcer why a copy, or a right-click's paste, failed. */
   announce?: (text: string) => void;
+  /** False where file paths in the output aren't links. Default true. Read at each hover. */
+  pathLinks?: boolean;
 };
 
 const BUNDLED = { family: BUNDLED_FONT, size: 13 };
@@ -148,7 +150,7 @@ function loadFont(family: string, size: number, wtFamily?: string): Promise<void
 }
 
 /** One session's terminal. */
-export function TerminalView({ endpoint, tabId, generation, elevated = false, placeholder, onOutput, onSize, autoFocus = true, focusBlocked = false, focusToken = 0, visible = true, paused = false, onBlockedInput, promptJump, onPromptJump, theme = FOLLOW_APP, font = BUNDLED, onImagePaste, onExited, onOtherProcess, announce }: Props) {
+export function TerminalView({ endpoint, tabId, generation, elevated = false, placeholder, onOutput, onSize, autoFocus = true, focusBlocked = false, focusToken = 0, visible = true, paused = false, onBlockedInput, promptJump, onPromptJump, theme = FOLLOW_APP, font = BUNDLED, onImagePaste, onExited, onOtherProcess, announce, pathLinks = true }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const meter = useMemo(() => new LatencyMeter(), []);
   const [renderer, setRenderer] = useState<RendererKind>("dom");
@@ -236,6 +238,8 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
   const openInPane = useOpenInPane();
   const paneRef = useRef(openInPane);
   paneRef.current = openInPane;
+  const pathLinksRef = useRef(pathLinks);
+  pathLinksRef.current = pathLinks;
   // Where the window has browser tabs a web address opens one in the side pane; elsewhere (null) it opens the system browser.
   const openPage = useOpenPageInPane();
   const pageRef = useRef(openPage);
@@ -299,7 +303,7 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
     loadRenderer(term, endpoint.platform, setRenderer);
     // The providers are disposed with the terminal. The web address goes first, so xterm gives it a stretch both would claim.
     term.registerLinkProvider(linkClicks.provider(urlLinkProvider(term, endpoint.platform, openWeb, inPane)));
-    term.registerLinkProvider(linkClicks.provider(pathLinkProvider(term, tabId, endpoint.platform, (entry) => paneRef.current(entry))));
+    term.registerLinkProvider(linkClicks.provider(pathLinkProvider(term, tabId, endpoint.platform, (entry) => paneRef.current(entry), undefined, undefined, () => pathLinksRef.current)));
     const screen = el.querySelector<HTMLElement>(".xterm-screen");
     if (screen) linkClicks.attach(term, screen);
     // The right button is StackADE's, for the menu or its own paste: a program that reads the mouse would paste on it as well (rightButton.ts).

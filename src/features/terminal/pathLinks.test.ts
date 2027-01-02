@@ -125,6 +125,16 @@ describe("pathLinkProvider", () => {
     expect(resolve.mock.calls[0]?.[1]).toHaveLength(64);
   });
 
+  it("gives no links, and asks the core nothing, while they are off; on again without a new provider", async () => {
+    const resolve = vi.fn(async (_tab: string, c: string[]) => c.map(() => "/p/a.rs"));
+    let on = false;
+    const p = pathLinkProvider(term(["a.rs"]), "t1", "linux", vi.fn(), resolve, undefined, () => on);
+    expect(await run(p, 1)).toBeUndefined();
+    expect(resolve).not.toHaveBeenCalled();
+    on = true;
+    expect(await run(p, 1)).toHaveLength(1);
+  });
+
   it("words the hint for the platform", () => {
     expect(previewHint("windows")).toBe("Ctrl+click to open in the side pane");
     expect(previewHint("macos")).toBe("⌘+click to open in the side pane");

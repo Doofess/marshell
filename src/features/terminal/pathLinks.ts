@@ -60,6 +60,8 @@ export function pathLinkProvider(
   openInPane: OpenInPane,
   resolve: Resolver = resolvePaths,
   now: () => number = Date.now,
+  /** False where a path is not a link at all (the Sidebar Shell beside a selected tab). Read at each hover. */
+  on: () => boolean = () => true,
 ): ILinkProvider {
   const cache = new Map<string, { at: number; path: Promise<string | null> }>();
   const mac = platform === "macos";
@@ -83,6 +85,7 @@ export function pathLinkProvider(
 
   return {
     provideLinks(bufferLineNumber, callback) {
+      if (!on()) return callback(undefined);
       const y = bufferLineNumber - 1;
       const ll = logicalLine(term.buffer.active, y);
       const found = findPathCandidates(ll.text).filter((c) => {

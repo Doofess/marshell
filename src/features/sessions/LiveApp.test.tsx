@@ -991,14 +991,12 @@ describe("LiveApp: an expanded panel takes the terminal's place", () => {
     expect(panel).not.toContain("toTerminalFromPane");
     expect(nav.slice(nav.indexOf('case "leave":'))).toContain("toTerminalFromPane(false)");
   });
-  it("a session's terminal asked for under the shell panel's expanded panel gets the pane, before the keyboard is looked for", () => {
+  it("a tab's terminal asked for from the Sidebar Shell, covered by its expanded panel, sends the keyboard into the panel", () => {
     const at = source.indexOf("tokenSeen.current !== focusToken || sessionSeen.current !== focusedId");
     expect(at).toBeGreaterThan(-1);
     const effect = source.slice(at, source.indexOf("}, [owner.key, stack.expanded, view.pane.open, focusToken, focusedId]);", at));
-    expect(effect).toContain("handsToSession({ shellOwner: ownerRef.current.shell");
-    expect(effect).toContain(".blur()");
-    expect(effect).toContain('setOwnerPref("session")');
-    expect(effect.indexOf('setOwnerPref("session")')).toBeLessThan(effect.indexOf("keyboardIntoExpanded()"));
+    expect(effect).toContain("keyboardIntoExpanded(asked && !ownerRef.current.shell && shellTerminalFocused(document));");
+    expect(body("keyboardIntoExpanded")).toContain("if (fromShell || keyboardLost(document.activeElement, document.body)) focusPane(expanded);");
     expect(source).not.toContain("enterSession");
   });
 });
@@ -1011,12 +1009,34 @@ describe("LiveApp: the shell panel owns the pane", () => {
     expect(start).toBeGreaterThan(-1);
     return source.slice(start, source.indexOf("\n  };", start));
   };
+  it("picks the owner by the selected tab alone, never by where the keyboard is (#843)", () => {
+    expect(source).toContain("const owner = paneOwner({ focusedId, panelTabId: panelTab?.tabId });");
+    expect(source).not.toMatch(/focusOwnerOf|ownerPref|setOwnerPref/);
+  });
   it("lists the pane owner's folder in the palette's file list, so it works with no session", () => {
     expect(source).toMatch(/<LivePalette [^\n]*tab=\{owner\.tabId\}/);
     expect(source).not.toContain("tab={focusedId ?? null}");
   });
   it("opens a panel folded for lack of room before its terminal takes the keyboard back", () => {
     expect(body("toOwnerTerminal")).toMatch(/if \(shellAutoFolded\(document\)\) setShellForced\(true\);\s*return focusShellTerminal\(document\);/);
+  });
+  it("leaves the keyboard in the Sidebar Shell when its shortcut hides the side pane (#843)", () => {
+    expect(body("paneRun")).toContain("else if (!shellTerminalFocused(document)) setTimeout(toOwnerTerminal, 0);");
+  });
+  it("with a tab selected, opens nothing for the Sidebar Shell's `stade open` and says why (#843)", () => {
+    expect(source).toContain('if (id === panelIdRef.current) return owner.shell ? { key: SHELL_OWNER, project: panelTab?.cwd ?? "" } : "no-pane";');
+    expect(source).toContain("if (taken.noPane) actions.notify(SHELL_NO_PANE);");
+  });
+  it("with a tab selected, opens the Sidebar Shell's web links in the system browser and makes its paths no links (#843)", () => {
+    const start = source.indexOf("  const shellTerminal = useMemo(");
+    const memo = source.slice(start, source.indexOf("\n  );", start));
+    expect(memo).toContain("<PagePaneContext.Provider value={shellHasPane && browserTabs(os) ? pageOpener : null}>");
+    expect(memo).toContain("pathLinks={shellHasPane}");
+    expect(memo).toContain("shellHasPane, os, pageOpener]");
+    expect(source).toContain("const shellHasPane = owner.shell;");
+    const terminal = readFileSync(join(__dirname, "../terminal/TerminalView.tsx"), "utf8");
+    expect(terminal).toContain("() => pathLinksRef.current");
+    expect(terminal).toContain("pathLinksRef.current = pathLinks;");
   });
   it("asks for no shell while the panel shows that the shell didn't start", () => {
     expect(source).toMatch(/\|\| failedFor === endpoint\) return;/);
@@ -1153,16 +1173,12 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     expect(body.indexOf("toTerminalFromPaneRef.current();")).toBeGreaterThan(body.indexOf("if (!covered()) return;"));
     expect(source).toContain("toTerminalFromPaneRef.current = toTerminalFromPane;");
   });
-  it("takes a covering pane from the Sidebar Shell before leaving it, so the keyboard doesn't go to the shell", () => {
+  it("lets go of a keyboard in the Sidebar Shell before leaving a covering pane, so the next Enter doesn't go to the shell", () => {
     const start = source.indexOf("  revealRef.current = ");
     const body = source.slice(start, source.indexOf("\n  };", start));
-    const handOver = body.indexOf('flushSync(() => setOwnerPref("session"));');
-    expect(body.indexOf("if (ownerRef.current.shell) {")).toBeGreaterThan(-1);
-    expect(handOver).toBeGreaterThan(body.indexOf("if (ownerRef.current.shell) {"));
-    expect(body.indexOf("document.activeElement.blur()")).toBeLessThan(handOver);
-    // The session's own pane may cover nothing: then there is nothing to leave, and its terminal takes the keyboard.
-    expect(body.indexOf("if (!covered()) return actions.focusTerminal();")).toBeGreaterThan(handOver);
-    expect(body.indexOf("toTerminalFromPaneRef.current();")).toBeGreaterThan(handOver);
+    const letGo = body.indexOf("if (shellTerminalFocused(document) && document.activeElement instanceof HTMLElement) document.activeElement.blur();");
+    expect(letGo).toBeGreaterThan(body.indexOf("if (!covered()) return;"));
+    expect(body.indexOf("toTerminalFromPaneRef.current();")).toBeGreaterThan(letGo);
   });
   it("tells the actions whether anything hides the terminals, by the rule the view report uses", () => {
     expect(source).toContain("terminalsHiddenRef.current = mainAreaHidden(viewFacts);");

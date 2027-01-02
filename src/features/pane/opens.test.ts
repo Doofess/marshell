@@ -30,6 +30,19 @@ describe("takeOpens", () => {
     expect(r.actions.reduce(paneReducer, EMPTY)).toEqual(r.view);
   });
 
+  it("takeOpens_refuses_a_terminal_with_no_side_pane_and_says_so_once_a_frame", () => {
+    const owner = (id: string) => (id === "t9" ? ("no-pane" as const) : { key: id, project: "p1" });
+    const r = takeOpens(EMPTY, [req(1, "/a.md", { tab_id: "t9", by: "shell" }), req(2, "https://a.dev/", { tab_id: "t9", kind: "browser" }), req(3, "/b.md")], none, ctx({ owner }));
+    expect(r.noPane).toBe(true);
+    expect(r.done).toEqual([
+      { id: 1, refused: "address" },
+      { id: 2, refused: "address" },
+      { id: 3, refused: null },
+    ]);
+    expect(Object.keys(r.view.sessions)).toEqual(["s1"]);
+    expect(takeOpens(EMPTY, [req(3, "/b.md")], none, ctx()).noPane).toBe(false);
+  });
+
   it("takeOpens_skips_ids_already_seen", () => {
     const r = takeOpens(EMPTY, [req(1, "/a.md"), req(2, "/b.md")], new Set([1]), ctx());
     expect(titles(r.view)).toEqual(["/b.md"]);

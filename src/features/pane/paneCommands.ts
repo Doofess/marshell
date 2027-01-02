@@ -29,6 +29,8 @@ export function paneToggleOutcome(viewing: boolean): "toggle" | "blocked" {
 }
 export const TAB_LIMIT = `This terminal has ${PANE_LIMITS.tabs} tabs. Close one to open another.`;
 export const SHELL_TAB_LIMIT = `The Sidebar Shell has ${PANE_LIMITS.tabs} tabs. Close one to open another.`;
+/** Said when `stade open` is typed in the Sidebar Shell while a tab is selected (#491). */
+export const SHELL_NO_PANE = "The Sidebar Shell has no side pane. Move it to the list first.";
 /** The limit line for the pane's owner: SHELL_OWNER gives the shell panel's, any other key the session's. */
 export const tabLimitText = (key: string): string => (key === SHELL_OWNER ? SHELL_TAB_LIMIT : TAB_LIMIT);
 export const FOLDER_REFUSED = "A folder can't be shown in the side pane.";
@@ -160,14 +162,6 @@ export function releaseOutcome(s: { row: boolean; inPane: boolean; expanded: boo
   const own = s.expanded && !s.shellOwner;
   if (own && s.row) return "panel";
   return s.inPane || own ? "leave" : "terminal";
-}
-
-/**
- * Whether asking for the session's terminal hands the pane to the session: the shell panel's expanded panel covers that terminal,
- * so it can't take the keyboard and the pane would stay the shell's. The shell keeps its expansion for when it has the pane again.
- */
-export function handsToSession(s: { shellOwner: boolean; expanded: boolean; hasSession: boolean }): boolean {
-  return s.shellOwner && s.expanded && s.hasSession;
 }
 
 /**
