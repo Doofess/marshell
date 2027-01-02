@@ -37,3 +37,24 @@ A folder-trust or hooks-review wait also tells its own "needs you" banner.
 3. **Claude Code, a woken turn that asks a question stays silent (recording B).** The events after the answer keep the woken turn's `prompt_id`. Its Done: row Done, unread, pulse, no banner. The only banner was the question's. This is what the review of PR #815 expected. A plan was not tried.
 
 Scrubbed bodies for fixtures are in the scratch folder's `fixtures\`: `Stop-command-left-running.json`, `A-refused-subagent.json`, `B-woken-question.json`. Screenshots of the settings page: `settings-notifications-{dark,light,forced}.png`.
+
+## Second check
+
+- **Build:** `fix-subagent-sounds-472` at `6e4c9fcb`, 04:11 to 04:26.
+- **Home:** a new scratch folder, `C:\dev\livecheck-scratch\lc-472-2`, since `restart` copies no Antigravity sign-in. Claude Code ran in the earlier test home, with StackADE's hooks passed by `--settings` from the scratch file, so that home's settings were not changed. Codex CLI was not run.
+- **How driven:** as above.
+
+| # | Check | Result | What was seen |
+| --- | --- | --- | --- |
+| 1 | Recording A, No (two tries) | Row pass; **Done told 1 of 2 times** | Row Done, unread, pulse, and stayed so. It said Done at once at the No, not about 30 s later (36 s and 13 s after the parent's `Stop`). Try 1: 1 Done banner. Try 2: none (finding 4) |
+| 1 | The same, Yes, command of about 45 s (one try) | Recorded | "Working", then Done 30 s after the subagent's own `Stop` while its command still ran, "Working" 3 s later, Done again 6 s after that. 1 banner, for the permission; **0 for either Done**, the tab off screen 39 s at the first (finding 5) |
+| 2 | Recording B, a woken turn with a question | Pass | Done · got, unread, pulse; 1 banner for the question, 1 for the Done |
+| 3 | Woken turn, Esc, then `! sleep 10` | Pass | Idle after the Esc, then Done, unread, pulse; 1 banner. The tab had left the screen only 10 s before |
+| 4 | One background subagent, Claude Code | Pass | Done · got, unread, pulse; 0 banners |
+| 4 | One background subagent, Antigravity | Pass | Done once, unread, pulse; 0 banners, with the `ping` still running |
+| | Console | Pass | only the "form field needs an id or name" issue |
+
+4. **Antigravity, the parent's Done after a No is not always told.** In try 2 the subagent asked 1 s after the parent's `Stop`, and the No came 12 s after that. The row went "Working", then Done within 25 ms, and no Done banner followed. `docs/PLAN.md` says the parent's Done is "counted and told once", 30 seconds after the answer. In try 1, with the No 36 s after the `Stop`, it was told once, also at once. The cause was not looked for.
+5. **Antigravity, after a Yes no Done is told.** Antigravity put the subagent's allowed command in the background and the subagent sent its `Stop` 10 s later, so finding 2 showed again: Done, "Working", Done. Neither Done had a banner, so the person who allowed the command was not told the work ended.
+
+Finding 1 is fixed: the row no longer stays on "Waiting for Subagents". The events of the run, scrubbed, are in `C:\dev\livecheck-scratch\lc-472-2\fixtures\A-yes-and-no.json`.
